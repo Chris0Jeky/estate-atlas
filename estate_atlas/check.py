@@ -432,24 +432,24 @@ def _blobs(path: str, commit: str, relatives: list[str]) -> dict[str, tuple[byte
         found = _batch(path, [f"{commit}:{rel}" for rel in named], bodies=False)
         if found is None:
             return {**out, **{rel: (None, "git cat-file failed") for rel in named}}
-        missing = [rel for rel, (_, kind, _, _) in zip(named, found) if kind == "missing"]
-        if missing:
-            # A gitlink can exist in the tree while its object is absent from this repository.
-            listed = _git(path, "ls-tree", "-r", "-z", "--name-only", commit)
-            paths = set(listed.stdout.split(b"\0"))
-            for rel in missing:
-                if listed.returncode != 0:
-                    out[rel] = (None, "git ls-tree failed")
-                elif rel.encode("utf-8") in paths:
-                    out[rel] = (None, "not a file at origin")
+        modes: dict[bytes, bytes] = {}
+        if any(kind in ("missing", "blob") for _, kind, _, _ in found):
+            # Only the tree tells a symlink from a file, or a gitlink from an absent path.
+            listed = _git(path, "ls-tree", "-r", "-z", "--full-tree", commit)
+            if listed.returncode != 0:
+                return {**out, **{rel: (None, "git ls-tree failed") for rel in named}}
+            modes = {name: entry[:6] for entry, _, name in (row.partition(b"\t") for row in listed.stdout.split(b"\0"))}
+        for rel, (_, kind, _, _) in zip(named, found):
+            if kind == "missing" and rel.encode("utf-8") in modes:
+                out[rel] = (None, "not a file at origin")
         wanted: dict[str, str] = {}
         for rel, (oid, kind, size, _) in zip(named, found):
             if kind == "missing":
                 continue
             if size > MAX_EVIDENCE_BYTES:
                 out[rel] = (None, f"file is larger than {MAX_EVIDENCE_BYTES // (1024 * 1024)} MiB")
-            elif kind == "submodule":
-                out[rel] = (None, "not a file at origin")
+            elif kind == "submodule" or modes.get(rel.encode("utf-8")) == b"120000":
+                out[rel] = (None, "not a file at origin")  # a link's target text is not evidence
             elif kind != "blob":
                 out[rel] = (None, "git cat-file failed")
             else:
