@@ -20,6 +20,7 @@ import re
 from urllib.parse import urlsplit
 from typing import Any
 
+from . import _evidence_batch
 from .model import (AtlasError, REMOTE_PATTERN, instance_index, match_instance, proof_entries, proof_ladder,
                     receipted_level)
 
@@ -51,10 +52,11 @@ _GIT_LOCAL_ENV = frozenset({
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE",
     "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS",
     "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_LITERAL_PATHSPECS",
 })
 
 
-def _git(path: str | Path, *args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+def _git(path: str | Path, *args: str, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
     """Read the selected checkout, without inherited repository-local overrides."""
     env = {name: value for name, value in os.environ.items()
            if name.upper() not in _GIT_LOCAL_ENV
@@ -62,10 +64,10 @@ def _git(path: str | Path, *args: str, stdin: bytes | None = None) -> subprocess
     # Git initializes trace2 from owner config before command-line overrides. A partial clone would fetch a
     # missing object on demand: GIT_NO_LAZY_FETCH keeps every read local.
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_TRACE2="0", GIT_TRACE2_EVENT="0", GIT_TRACE2_PERF="0",
-               GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1")
+               GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_LITERAL_PATHSPECS="1")
     return subprocess.run(["git", "-C", str(path), *args], env=env,
                           capture_output=True, timeout=_GIT_TIMEOUT_S,
-                          **({"input": stdin} if stdin is not None else {}))
+                          **({"input": input} if input is not None else {}))
 
 
 def _parse_remote_id(url: str) -> str | None:
@@ -322,7 +324,7 @@ def _read(repo_id: str, rel: str, repos: dict[str, dict[str, Any]],
             blobs[key] = _worktree_blob(repo["path"], rel)
         else:
             rels = list(dict.fromkeys(wanted[repo_id]))
-            for relative, answer in _blobs(repo["path"], heads[repo_id], rels).items():
+            for relative, answer in _batch_blobs(repo["path"], heads[repo_id], rels).items():
                 blobs[(repo_id, relative)] = answer
     return blobs[key]
 
@@ -389,7 +391,7 @@ def _worktree_blob(path: str, relative: str) -> tuple[bytes | None, str]:
 def _batch(path: str, names: list[str], bodies: bool) -> list[tuple[str, str, int, bytes | None]] | None:
     """Read object metadata or bodies in one process; None means Git's response was invalid."""
     done = _git(path, "cat-file", "--batch" if bodies else "--batch-check",
-                stdin=("\n".join(names) + "\n").encode("utf-8"))
+                input=("\n".join(names) + "\n").encode("utf-8"))
     if done.returncode != 0:
         return None
     out, pos = done.stdout, 0
@@ -418,6 +420,45 @@ def _batch(path: str, names: list[str], bodies: bool) -> list[tuple[str, str, in
             pos += size + 1
         answers.append((parts[0], parts[1], size, body))
     return answers
+
+
+def _batch_blobs(path: str, commit: str, relatives: list[str]) -> dict[str, tuple[bytes | None, str]]:
+    """Regular-file bytes for each exact path at `commit`: one bounded metadata read, then framed content reads.
+
+    Symlinks, gitlinks and directories are refused, never followed. A name Git cannot be asked for (a lone
+    surrogate) is absent, as it was on the per-file path."""
+    out: dict[str, tuple[bytes | None, str]] = {}
+    askable = []
+    for rel in relatives:
+        if any("\ud800" <= char <= "\udfff" for char in rel):
+            out[rel] = (None, "file is absent at origin")
+        else:
+            askable.append(rel)
+    out.update(_evidence_batch.read_many(path, commit, askable, _git, MAX_EVIDENCE_BYTES))
+    return out
+
+
+def _blob(path: str, commit: str, relative: str) -> tuple[bytes | None, str]:
+    """One regular file at `commit`: tree metadata first (size, mode), then its object only if it is admissible."""
+    limit = MAX_EVIDENCE_BYTES
+    try:
+        listed = _git(path, "ls-tree", "-l", "-z", commit, "--", relative)
+        if listed.returncode != 0:
+            return None, "git ls-tree failed"
+        admitted, results = _evidence_batch._metadata(listed.stdout, [relative], limit)
+        if relative not in admitted:
+            return results[relative]
+        oid, size = admitted[relative]
+        shown = _git(path, "cat-file", "blob", oid.decode("ascii"))
+        if shown.returncode != 0:
+            return None, "git cat-file failed"
+        if len(shown.stdout) != size:
+            return None, "git cat-file returned an unexpected size"
+        return shown.stdout, ""
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"git failed: {type(exc).__name__}"
+    except ValueError as exc:
+        return None, str(exc)
 
 
 def _blobs(path: str, commit: str, relatives: list[str]) -> dict[str, tuple[bytes | None, str]]:
