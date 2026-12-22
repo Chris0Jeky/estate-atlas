@@ -169,6 +169,18 @@ class CheckTests(CheckFixture):
             self.assertEqual([args for args in object_reads if args[0] == "cat-file"],
                              [["cat-file", "--batch-check"], ["cat-file", "--batch"]])
 
+    def test_a_symlink_is_not_evidence_for_its_target_text(self) -> None:
+        oid = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.extra, input=b"docs/proof-accepted.md",
+                             capture_output=True, check=True).stdout.decode().strip()
+        git(self.extra, "update-index", "--add", "--cacheinfo", f"120000,{oid},docs/claim.md")
+        git(self.extra, "commit", "-q", "-m", "add fictional link")
+        git(self.extra, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.doc["components"][1]["evidence"] = [{"repo": "extra", "path": "docs/claim.md", "anchor": "proof-accepted"}]
+        self.doc["flows"][1]["expect"] = [{"repo": "extra", "path": "docs/claim.md", "anchor": "proof-accepted"}]
+        report = self.run_check()
+        self.assertEqual((report["status"], report["promotable"]), ("drift", []))
+        self.assertEqual([row["why"] for row in report["missing"]], ["not a file at origin"])
+
     def test_all_references_present(self) -> None:
         report = self.run_check()
         self.assertEqual((report["status"], report["checked"], report["ok"]), ("ok", 4, 4))
