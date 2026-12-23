@@ -753,7 +753,7 @@ CSS_TEXT = """:root{
 @media (prefers-color-scheme: dark){
 :root{
 --bg:#0b1220;--fg:#f1f5f9;--muted:#cbd5e1;--band:#111c33;--card:#16223d;
---line:#3b4d6b;--accent:#93c5fd;
+--line:#3b4d6b;--accent:#93c5fd;--pill-fg:#0b1220;
 --live:#4ade80;--partial:#fbbf24;--documented:#cbd5e1;--planned:#a5b4fc;--absent:#f87171;
 --edge-live:#4ade80;--edge-partial:#fbbf24;--edge-slate:#94a3b8;--edge-absent:#f87171;
 --focus:#93c5fd;
@@ -767,24 +767,28 @@ h1{font-size:1.6rem;margin:0 0 4px}
 .meta{color:var(--muted);margin:0 0 8px}
 .pills{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .pill{display:inline-block;padding:2px 10px;border-radius:999px;font-size:.8rem;
-background:var(--muted);color:#fff}
-.pill.live{background:var(--live);color:#fff}
-.pill.partial{background:var(--partial);color:#fff}
-.pill.documented{background:var(--documented);color:#fff}
-.pill.planned{background:var(--planned);color:#fff}
-.pill.absent{background:var(--absent);color:#fff}
+background:var(--muted);color:var(--pill-fg)}
+.pill.live{background:var(--live)}
+.pill.partial{background:var(--partial)}
+.pill.documented{background:var(--documented)}
+.pill.planned{background:var(--planned)}
+.pill.absent{background:var(--absent)}
 .check{margin:8px 0;font-weight:600}
 .check.bad{color:var(--absent)}
 .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 20px;
 border-bottom:1px solid var(--line)}
 .toolbar input[type="search"]{padding:6px 10px;font-size:1rem;max-width:280px;
 background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px}
+.searchnote{flex-basis:100%;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}
+.searchnote p{margin:0;overflow-wrap:anywhere;min-width:0}
+.searchnote button{padding:2px 10px;border:1px solid var(--line);border-radius:6px;cursor:pointer;
+background:var(--card);color:var(--fg);font-size:.9rem}
 .chip{padding:4px 10px;border-radius:999px;border:1px solid var(--line);cursor:pointer;
 background:var(--card);color:var(--fg);font-size:.85rem}
-.chip[aria-pressed="true"]{background:var(--accent);color:#fff;border-color:var(--accent)}
+.chip[aria-pressed="true"]{background:var(--accent);color:var(--pill-fg);border-color:var(--accent)}
 .flowtoggle{padding:6px 12px;border:1px solid var(--line);border-radius:6px;cursor:pointer;
 background:var(--card);color:var(--fg)}
-.flowtoggle[aria-pressed="true"]{background:var(--accent);color:#fff;border-color:var(--accent)}
+.flowtoggle[aria-pressed="true"]{background:var(--accent);color:var(--pill-fg);border-color:var(--accent)}
 .viewbtn{padding:6px 12px;border:1px solid var(--line);border-radius:6px;cursor:pointer;
 background:var(--card);color:var(--fg)}
 .viewbtn[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
@@ -797,6 +801,8 @@ margin:12px 0;padding:10px 12px}
 cursor:pointer}
 .card h3{font-size:.95rem;margin:0 0 2px;overflow-wrap:anywhere}
 .card .home{font-size:.8rem;color:var(--muted)}
+.card.nomatch{opacity:.75;border-style:dashed}
+.card.match{border-color:var(--accent);box-shadow:inset 5px 0 0 var(--accent)}
 .card.dim{opacity:.25}
 .card.hl{border-color:var(--accent)}
 .dot{display:inline-block;width:.7em;height:.7em;border-radius:50%;margin-right:6px;
@@ -849,7 +855,8 @@ var edgePaths=document.getElementById("paths");
 var tip=document.getElementById("tip");
 var panel=document.getElementById("panel");
 var lastCard=null;
-var searchMatches=null;
+var firstMatch=null;
+cards.forEach(function(c){c.setAttribute("data-label",c.getAttribute("aria-label"));});
 function adjOf(id){
 var s={};
 flows.forEach(function(f){
@@ -915,11 +922,6 @@ function resetDim(){
 cards.forEach(function(c){c.classList.remove("dim");c.classList.remove("hl");});
 Array.prototype.forEach.call(edgePaths.querySelectorAll("path"),function(p){
 p.classList.remove("dim");p.classList.remove("hl");});
-if(searchMatches){
-cards.forEach(function(c){
-if(searchMatches.indexOf(c.getAttribute("data-id"))<0){c.classList.add("dim");}
-});
-}
 }
 function clearDim(){
 resetDim();
@@ -1019,27 +1021,60 @@ panel.innerHTML="";
 if(lastCard){lastCard.focus();}
 }
 document.addEventListener("keydown",function(ev){
-if(ev.key==="Escape"&&!panel.hidden){closePanel();}
+if(ev.key==="Escape"&&!ev.isComposing){
+if(!panel.hidden){closePanel();}
+else if(q&&q.value){ev.preventDefault();clearSearch();}
+}
 var tag=(document.activeElement&&document.activeElement.tagName)||"";
 if(ev.key==="/"&&tag!=="INPUT"&&tag!=="TEXTAREA"){
 ev.preventDefault();
-var q=document.getElementById("q");
 if(q){q.focus();}
 }
 });
 var q=document.getElementById("q");
-if(q){q.addEventListener("input",function(){
-var needle=q.value.toLowerCase();
-if(!needle){searchMatches=null;}
-else{searchMatches=[];}
-cards.forEach(function(card){
+var qclear=document.getElementById("qclear");
+var qcount=document.getElementById("qcount");
+// Search marks cards and never hides one. With no match at all the map stays at full contrast.
+function applySearch(){
+var typed=q.value.trim();
+var needle=typed.toLowerCase();
+var hits=cards.filter(function(card){
 var c=byId[card.getAttribute("data-id")];
-var hay=(c.id+" "+c.title+" "+c.summary).toLowerCase();
-if(!needle||hay.indexOf(needle)>=0){card.classList.remove("dim");
-if(searchMatches){searchMatches.push(card.getAttribute("data-id"));}}
-else{card.classList.add("dim");}
+return needle&&(c.id+" "+c.title+" "+c.summary).toLowerCase().indexOf(needle)>=0;
 });
-});}
+cards.forEach(function(card){
+var hit=hits.indexOf(card)>=0;
+card.classList.toggle("match",hit);
+card.setAttribute("aria-label",(hit?"Matches search: ":"")+card.getAttribute("data-label"));
+card.classList.toggle("nomatch",hits.length>0&&!hit);
+});
+firstMatch=hits[0]||null;
+qclear.hidden=!needle;
+if(!needle){qcount.textContent="";}
+else if(!hits.length){qcount.textContent="No component matches \u201c"+typed+
+"\u201d. All "+cards.length+" stay on the map.";}
+else{qcount.textContent=hits.length+" of "+cards.length+" components "+
+(hits.length===1?"matches":"match")+" \u201c"+typed+"\u201d. "+
+(hits.length===cards.length?"":"The others are dashed on the map. ")+
+"Press Enter to go to the first match.";}
+}
+function clearSearch(){q.value="";applySearch();q.focus();}
+if(q){
+q.addEventListener("input",applySearch);
+q.addEventListener("keydown",function(ev){
+// the document handler closes the panel or clears; the browser's own clearing would do both at once
+if(ev.key==="Escape"&&!ev.isComposing){ev.preventDefault();}
+if(ev.key==="Enter"&&firstMatch&&!ev.isComposing){
+ev.preventDefault();
+// shows the map, and closes a panel that is open on another component
+document.querySelector('.viewbtn[data-view="map"]').click();
+firstMatch.focus();
+}
+});
+qclear.addEventListener("click",clearSearch);
+// a browser can bring back the typed text after a reload, some only once the page has loaded
+window.addEventListener("pageshow",applySearch);
+}
 var activeViews={map:1};
 document.querySelectorAll(".viewbtn").forEach(function(b){
 b.addEventListener("click",function(){
@@ -1473,6 +1508,8 @@ def render_html(atlas: dict[str, Any],
         vocab_btn,
         # The Evidence view exists only for an atlas with proof blocks; without one the page is as before.
         *([evidence_btn] if has_proof else []),
+        '<div class="searchnote"><p id="qcount" role="status"></p>'
+        '<button type="button" id="qclear" hidden>Clear search (Esc)</button></div>',
         "</div>",
         '<main id="view-map"><div id="map">',
         '<svg id="edges" aria-hidden="true"><defs>' + markers + '</defs><g id="paths"></g></svg>',

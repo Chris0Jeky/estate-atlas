@@ -1,8 +1,10 @@
 # estate-atlas
 
-<p align="center"><img src="https://raw.githubusercontent.com/Chris0Jeky/estate-atlas/main/docs/assets/estate-atlas-loop.svg" alt="estate-atlas workflow, animated" width="100%"></p>
-
 **Your architecture as checked data.**
+
+<p align="center"><img src="https://raw.githubusercontent.com/Chris0Jeky/estate-atlas/main/docs/assets/atlas-search.png" alt="The atlas page for a fictional shop: six components in four layers with lines for the flows. A search for orders marks two of the six and leaves the others on the map." width="100%"></p>
+
+The page `render html` makes for the fictional shop in `examples/shop`, with a search typed in.
 
 [![Full test suite](https://github.com/Chris0Jeky/estate-atlas/actions/workflows/tests.yml/badge.svg)](https://github.com/Chris0Jeky/estate-atlas/actions/workflows/tests.yml)
 [![Docs site](https://github.com/Chris0Jeky/estate-atlas/actions/workflows/pages.yml/badge.svg)](https://github.com/Chris0Jeky/estate-atlas/actions/workflows/pages.yml)
@@ -14,6 +16,8 @@
 estate-atlas keeps a system's architecture as one JSON file of components, contracts and flows. Each of them carries
 evidence: a file, and optionally a text anchor, in a git repository. The checker reads that evidence from git, so the
 map cannot quietly drift from the code.
+
+<p align="center"><img src="https://raw.githubusercontent.com/Chris0Jeky/estate-atlas/main/docs/assets/estate-atlas-loop.svg" alt="estate-atlas workflow, animated" width="100%"></p>
 
 Architecture diagrams go stale. The box says the worker writes to the database, someone changes the code, and the
 diagram keeps saying the old thing until somebody notices. Treating the map as checked data turns that drift into a
@@ -87,7 +91,8 @@ flowchart TB
   is reported as `internal`, `unrouted` or `ambiguous`. Heartbeats can be declared as pulses: they count as
   observations, but not business volume. A live flow with a rule and neither volume nor pulses is listed as silent.
 - **Renderers.** `render html` writes one offline page with an evidence view. Scripts and styles are inline; the page
-  loads no external assets. Clickable GitHub links are emitted for evidence that names a remote. `render mermaid`
+  loads no external assets. Its search counts the matching components, marks
+  them and leaves the rest of the map in place. Clickable GitHub links are emitted for evidence that names a remote. `render mermaid`
   writes a flowchart in a `flows` or `components` view. `docs write` fills marked blocks in a Markdown file
   (`glance`, `owners`, `layers` and `traffic`) and writes an `atlas-glance.svg` beside it. `docs check` fails when
   generated architecture blocks or the overview SVG have gone stale; it does not compare live traffic totals.
