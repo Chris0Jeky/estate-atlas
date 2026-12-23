@@ -326,12 +326,28 @@ class AtlasRenderTests(unittest.TestCase):
         self.assertNotEqual(reset_at, -1, "resetDim is missing")
         clear_at = js.find("function clearDim()", reset_at)
         self.assertNotEqual(clear_at, -1, "clearDim is missing")
-        self.assertIn("searchMatches", js[reset_at:clear_at])
+        # hovering a card clears its own marks only: the search marks must survive it
+        self.assertNotIn("match", js[reset_at:clear_at])
         paint_at = js.find("function paintEdges()")
         self.assertNotEqual(paint_at, -1, "paintEdges is missing")
         inner_at = js.find("edgePaths.innerHTML=out;", paint_at)
         self.assertNotEqual(inner_at, -1, "paintEdges rebuild is missing")
         self.assertIn("hiddenStatus", js[inner_at:js.find("function resetDim()", inner_at)])
+
+    def test_search_reports_its_result_beside_the_box(self) -> None:
+        page = render.render_html(render.parse_atlas(copy.deepcopy(fixture_atlas())))
+        toolbar = page[page.index('<div class="toolbar"'):page.index('<main id="view-map">')]
+        # the live region is there, empty, before anyone types; otherwise the first count is not announced
+        self.assertIn('<p id="qcount" role="status"></p>', toolbar)
+        self.assertIn('<button type="button" id="qclear" hidden>Clear search (Esc)</button>', toolbar)
+
+    def test_search_marks_do_not_rely_on_opacity_and_no_match_marks_nothing(self) -> None:
+        self.assertIn(".card.nomatch{opacity:.75;border-style:dashed}", render.CSS_TEXT)
+        self.assertRegex(render.CSS_TEXT, r"\.card\.match\{[^}]*box-shadow")
+        js = render.JS_TEXT
+        search = js[js.index("function applySearch()"):js.index("function clearSearch()")]
+        self.assertIn('classList.toggle("nomatch",hits.length>0&&!hit)', search)
+        self.assertNotIn('"dim"', search)
 
     def test_embedded_check_in_atlas_is_used(self) -> None:
         doc = fixture_atlas()
