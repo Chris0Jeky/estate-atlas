@@ -856,6 +856,7 @@ var tip=document.getElementById("tip");
 var panel=document.getElementById("panel");
 var lastCard=null;
 var firstMatch=null;
+cards.forEach(function(c){c.setAttribute("data-label",c.getAttribute("aria-label"));});
 function adjOf(id){
 var s={};
 flows.forEach(function(f){
@@ -1020,11 +1021,13 @@ panel.innerHTML="";
 if(lastCard){lastCard.focus();}
 }
 document.addEventListener("keydown",function(ev){
-if(ev.key==="Escape"&&!panel.hidden){closePanel();}
+if(ev.key==="Escape"){
+if(!panel.hidden){closePanel();}
+else if(q&&q.value){ev.preventDefault();clearSearch();}
+}
 var tag=(document.activeElement&&document.activeElement.tagName)||"";
 if(ev.key==="/"&&tag!=="INPUT"&&tag!=="TEXTAREA"){
 ev.preventDefault();
-var q=document.getElementById("q");
 if(q){q.focus();}
 }
 });
@@ -1042,36 +1045,35 @@ return needle&&(c.id+" "+c.title+" "+c.summary).toLowerCase().indexOf(needle)>=0
 cards.forEach(function(card){
 var hit=hits.indexOf(card)>=0;
 card.classList.toggle("match",hit);
+card.setAttribute("aria-label",(hit?"Matches search: ":"")+card.getAttribute("data-label"));
 card.classList.toggle("nomatch",hits.length>0&&!hit);
 });
 firstMatch=hits[0]||null;
 qclear.hidden=!needle;
 if(!needle){qcount.textContent="";}
 else if(!hits.length){qcount.textContent="No component matches \u201c"+typed+
-"\u201d. The map still shows all "+cards.length+".";}
+"\u201d. All "+cards.length+" stay on the map.";}
 else{qcount.textContent=hits.length+" of "+cards.length+" components "+
 (hits.length===1?"matches":"match")+" \u201c"+typed+"\u201d. "+
-(hits.length===cards.length?"":"The others are dashed. ")+
+(hits.length===cards.length?"":"The others are dashed on the map. ")+
 "Press Enter to go to the first match.";}
 }
 function clearSearch(){q.value="";applySearch();q.focus();}
 if(q){
 q.addEventListener("input",applySearch);
 q.addEventListener("keydown",function(ev){
-if(ev.key==="Escape"){
+// the document handler closes the panel or clears; the browser's own clearing would do both at once
+if(ev.key==="Escape"){ev.preventDefault();}
+if(ev.key==="Enter"&&firstMatch&&!ev.isComposing){
 ev.preventDefault();
-if(panel.hidden&&q.value){clearSearch();}
-}
-if(ev.key==="Enter"&&firstMatch){
-ev.preventDefault();
-if(document.getElementById("view-map").hidden){
-document.querySelector('.viewbtn[data-view="map"]').click();}
+// shows the map, and closes a panel that is open on another component
+document.querySelector('.viewbtn[data-view="map"]').click();
 firstMatch.focus();
 }
 });
 qclear.addEventListener("click",clearSearch);
-// a browser can bring back the typed text after a reload
-applySearch();
+// a browser can bring back the typed text after a reload, some only once the page has loaded
+window.addEventListener("pageshow",applySearch);
 }
 var activeViews={map:1};
 document.querySelectorAll(".viewbtn").forEach(function(b){
