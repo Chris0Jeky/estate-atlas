@@ -1021,7 +1021,7 @@ panel.innerHTML="";
 if(lastCard){lastCard.focus();}
 }
 document.addEventListener("keydown",function(ev){
-if(ev.key==="Escape"){
+if(ev.key==="Escape"&&!ev.isComposing){
 if(!panel.hidden){closePanel();}
 else if(q&&q.value){ev.preventDefault();clearSearch();}
 }
@@ -1063,7 +1063,7 @@ if(q){
 q.addEventListener("input",applySearch);
 q.addEventListener("keydown",function(ev){
 // the document handler closes the panel or clears; the browser's own clearing would do both at once
-if(ev.key==="Escape"){ev.preventDefault();}
+if(ev.key==="Escape"&&!ev.isComposing){ev.preventDefault();}
 if(ev.key==="Enter"&&firstMatch&&!ev.isComposing){
 ev.preventDefault();
 // shows the map, and closes a panel that is open on another component

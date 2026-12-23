@@ -378,10 +378,53 @@ console.log(JSON.stringify(out));
         self.assertTrue(two[0].startswith("2 of 3 components match \u201corders\u201d."), two[0])
         self.assertEqual(two[1:], [False, "b", ["nomatch/Shop API", "match/Matches search: Orders database",
                                                 "match/Matches search: Orders queue"]])
-        self.assertTrue(none[0].startswith("No component matches \u201czz\u201d."), none[0])
+        self.assertEqual(none[0], "No component matches \u201czz\u201d. All 3 stay on the map.")
         self.assertEqual(none[1:], [False, None, plain])
         self.assertTrue(one[0].startswith("1 of 3 components matches"), one[0])
         self.assertEqual(blank, ["", True, None, plain])
+
+    @unittest.skipUnless(shutil.which("node"), "node runs the page's own key handlers")
+    def test_search_keys_with_the_page_script(self) -> None:
+        js = render.JS_TEXT
+        keys = js[js.index('document.addEventListener("keydown"'):js.index("var activeViews")]
+        harness = """
+const on={doc:[],q:[]},log=[];
+const el=id=>({id,value:"",hidden:false,textContent:"",focus(){log.push("focus "+id);},click(){log.push("click "+id);},
+  addEventListener:(k,f)=>{if(k==="keydown")on[id].push(f);}});
+const els={q:el("q"),qclear:el("qclear"),qcount:el("qcount")},mapButton=el("map");
+const document={activeElement:null,addEventListener:(k,f)=>{if(k==="keydown")on.doc.push(f);},
+  getElementById:id=>els[id],querySelector:s=>s.includes('"map"')?mapButton:null};
+const window={addEventListener(){}};
+const byId={a:{id:"a",title:"Shop",summary:""},b:{id:"b",title:"Orders",summary:""}};
+const cards=["a","b"].map(id=>({getAttribute:k=>k==="data-id"?id:"",setAttribute(){},
+  classList:{toggle(){}},focus(){log.push("focus card "+id);}}));
+let firstMatch=null;const panel={hidden:true};
+function closePanel(){panel.hidden=true;log.push("close panel");}
+""" + keys + """
+const press=(key,isComposing=false)=>{log.length=0;let stopped=false;
+  const ev={key,isComposing,preventDefault(){stopped=true;}};
+  for(const f of [...on.q,...on.doc])f(ev);
+  return [q.value,panel.hidden,stopped,log.join()];};
+document.activeElement={tagName:"INPUT"};
+q.value="orders";applySearch();
+const out=[press("Enter",true),press("Enter"),press("Escape",true)];
+panel.hidden=false;
+out.push(press("Escape",true),press("Escape"),press("Escape"));
+q.value="zz";applySearch();
+out.push(press("Enter"));
+console.log(JSON.stringify(out));
+"""
+        done = subprocess.run(["node", "-"], input=harness, capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), [
+            ["orders", True, False, ""],  # composing: Enter and Escape belong to the input method
+            ["orders", True, True, "click map,focus card b"],
+            ["orders", True, False, ""],
+            ["orders", False, False, ""],
+            ["orders", True, True, "close panel"],  # an open panel closes first
+            ["", True, True, "focus q"],
+            ["zz", True, False, ""],
+        ])
 
     def test_embedded_check_in_atlas_is_used(self) -> None:
         doc = fixture_atlas()
