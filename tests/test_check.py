@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -168,6 +169,47 @@ class CheckTests(CheckFixture):
             self.assertLessEqual(len(object_reads), 3, object_reads)
             self.assertEqual([args for args in object_reads if args[0] == "cat-file"],
                              [["cat-file", "--batch-check"], ["cat-file", "--batch"]])
+
+    def test_tree_mode_probe_is_literal_and_does_not_enumerate_unreferenced_files(self) -> None:
+        checkout = make_checkout(self.root / "sparse-modes", {
+            "source/evidence[1].txt": "literal",
+            "source/evidence1.txt": "unreferenced",
+            "source/unrelated.txt": "other",
+            "root.txt": "root",
+        }, "Owner/alpha")
+        # Create link mode without requiring Windows symlink privileges.
+        oid = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=checkout,
+                             input=b"source/evidence[1].txt", capture_output=True, check=True).stdout.decode().strip()
+        git(checkout, "update-index", "--add", "--cacheinfo", f"120000,{oid},link")
+        git(checkout, "commit", "-q", "-m", "fictional symlink")
+        head = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+        refs = ["source/evidence[1].txt", "root.txt", "link", "missing.txt", "source"]
+        real = check._git
+        mode_rows = []
+
+        def capture(path, *args, **kwargs):
+            result = real(path, *args, **kwargs)
+            if args[0] == "ls-tree":
+                mode_rows.extend(row.split(b"\t", 1)[1] for row in result.stdout.split(b"\0") if row)
+            return result
+
+        with patch.object(check, "_git", capture), patch.dict(os.environ, {"GIT_LITERAL_PATHSPECS": "1"}):
+            result = check._blobs(str(checkout), head, refs)
+        self.assertEqual(result, {
+            "source/evidence[1].txt": (b"literal", ""),
+            "root.txt": (b"root", ""),
+            "link": (None, "not a file at origin"),
+            "missing.txt": (None, "file is absent at origin"),
+            "source": (None, "git cat-file failed"),
+        })
+        self.assertEqual(set(mode_rows), {b"source/evidence[1].txt", b"root.txt", b"link"})
+        # Too many literal paths could exceed Windows' command limit. The old whole
+        # tree fallback must classify the same references, in the same one mode probe.
+        mode_rows.clear()
+        with patch.object(check, "_git", capture), patch.object(check, "_TREE_PATHSPEC_BUDGET", 1):
+            fallback = check._blobs(str(checkout), head, refs)
+        self.assertEqual(fallback, result)
+        self.assertIn(b"source/unrelated.txt", mode_rows)
 
     def test_a_symlink_is_not_evidence_for_its_target_text(self) -> None:
         oid = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.extra, input=b"docs/proof-accepted.md",
