@@ -5,6 +5,7 @@ import copy
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -210,6 +211,23 @@ class CheckTests(CheckFixture):
             fallback = check._blobs(str(checkout), head, refs)
         self.assertEqual(fallback, result)
         self.assertIn(b"source/unrelated.txt", mode_rows)
+
+    def test_a_locale_other_than_utf8_still_tells_a_link_from_a_file(self) -> None:
+        checkout = make_checkout(self.root / "locale-modes", {"root.txt": "root"}, "Owner/alpha")
+        oid = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=checkout,
+                             input=b"root.txt", capture_output=True, check=True).stdout.decode().strip()
+        subprocess.run(["git", "update-index", "--add", "--index-info"], cwd=checkout,
+                       input=f"120000 {oid}\tcaf\u00e9\n".encode("utf-8"), capture_output=True, check=True)
+        git(checkout, "commit", "-q", "-m", "fictional symlink")
+        head = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+        # A child process, because Python fixes how it encodes command lines when it starts.
+        code = ("import sys; from estate_atlas import check; "
+                "print(ascii(check._blobs(sys.argv[1], sys.argv[2], ['root.txt', 'caf\\xe9'])))")
+        done = subprocess.run([sys.executable, "-c", code, str(checkout), head], capture_output=True, text=True,
+                              cwd=Path(__file__).resolve().parents[1],
+                              env={**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"})
+        self.assertEqual(done.stdout.strip(), ascii({"root.txt": (b"root", ""), "caf\xe9": (None, "not a file at origin")}),
+                         done.stderr)
 
     def test_a_symlink_is_not_evidence_for_its_target_text(self) -> None:
         oid = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.extra, input=b"docs/proof-accepted.md",

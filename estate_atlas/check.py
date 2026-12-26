@@ -17,6 +17,7 @@ import os
 import subprocess
 from pathlib import Path
 import re
+import sys
 from urllib.parse import urlsplit
 from typing import Any
 
@@ -443,7 +444,10 @@ def _blobs(path: str, commit: str, relatives: list[str]) -> dict[str, tuple[byte
             # entries for the common small evidence set while retaining the same process cap.
             specs = [f":(literal){rel}" for rel, (_, kind, _, _) in zip(named, found)
                      if kind in ("missing", "blob")]
-            args = ("--", *specs) if sum(len(spec.encode("utf-8")) + 3 for spec in specs) <= _TREE_PATHSPEC_BUDGET else ()
+            # Git compares path bytes: a locale that would not pass a name as UTF-8 also keeps the old walk.
+            exact = sys.getfilesystemencoding() == "utf-8" or all(spec.isascii() for spec in specs)
+            size = sum(len(spec.encode("utf-8")) + 3 for spec in specs)
+            args = ("--", *specs) if exact and size <= _TREE_PATHSPEC_BUDGET else ()
             listed = _git(path, "ls-tree", "-r", "-z", "--full-tree", commit, *args)
             if listed.returncode != 0:
                 return {**out, **{rel: (None, "git ls-tree failed") for rel in named}}
