@@ -17,6 +17,7 @@ import os
 import subprocess
 from pathlib import Path
 import re
+import sys
 from urllib.parse import urlsplit
 from typing import Any
 
@@ -46,11 +47,15 @@ __all__ = [
 # --------------------------------------------------------------------------- git access (read-only)
 
 _GIT_TIMEOUT_S = 30
+# Well below Windows' 32,767-character process command line limit, allowing
+# quoting and the checkout/command prefix; larger queries retain the old walk.
+_TREE_PATHSPEC_BUDGET = 8192
 _GIT_LOCAL_ENV = frozenset({
     "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE",
     "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS",
     "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
 })
 
 
@@ -435,7 +440,15 @@ def _blobs(path: str, commit: str, relatives: list[str]) -> dict[str, tuple[byte
         modes: dict[bytes, bytes] = {}
         if any(kind in ("missing", "blob") for _, kind, _, _ in found):
             # Only the tree tells a symlink from a file, or a gitlink from an absent path.
-            listed = _git(path, "ls-tree", "-r", "-z", "--full-tree", commit)
+            # Only blobs and unresolved gitlinks need tree modes. Avoid dumping unrelated tree
+            # entries for the common small evidence set while retaining the same process cap.
+            specs = [f":(literal){rel}" for rel, (_, kind, _, _) in zip(named, found)
+                     if kind in ("missing", "blob")]
+            # Git compares path bytes: a locale that would not pass a name as UTF-8 also keeps the old walk.
+            exact = sys.getfilesystemencoding() == "utf-8" or all(spec.isascii() for spec in specs)
+            size = sum(len(spec.encode("utf-8")) + 3 for spec in specs)
+            args = ("--", *specs) if exact and size <= _TREE_PATHSPEC_BUDGET else ()
+            listed = _git(path, "ls-tree", "-r", "-z", "--full-tree", commit, *args)
             if listed.returncode != 0:
                 return {**out, **{rel: (None, "git ls-tree failed") for rel in named}}
             modes = {name: entry[:6] for entry, _, name in (row.partition(b"\t") for row in listed.stdout.split(b"\0"))}

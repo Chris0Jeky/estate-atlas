@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -168,6 +170,64 @@ class CheckTests(CheckFixture):
             self.assertLessEqual(len(object_reads), 3, object_reads)
             self.assertEqual([args for args in object_reads if args[0] == "cat-file"],
                              [["cat-file", "--batch-check"], ["cat-file", "--batch"]])
+
+    def test_tree_mode_probe_is_literal_and_does_not_enumerate_unreferenced_files(self) -> None:
+        checkout = make_checkout(self.root / "sparse-modes", {
+            "source/evidence[1].txt": "literal",
+            "source/evidence1.txt": "unreferenced",
+            "source/unrelated.txt": "other",
+            "root.txt": "root",
+        }, "Owner/alpha")
+        # Create link mode without requiring Windows symlink privileges.
+        oid = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=checkout,
+                             input=b"source/evidence[1].txt", capture_output=True, check=True).stdout.decode().strip()
+        git(checkout, "update-index", "--add", "--cacheinfo", f"120000,{oid},link")
+        git(checkout, "commit", "-q", "-m", "fictional symlink")
+        head = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+        refs = ["source/evidence[1].txt", "root.txt", "link", "missing.txt", "source"]
+        real = check._git
+        mode_rows = []
+
+        def capture(path, *args, **kwargs):
+            result = real(path, *args, **kwargs)
+            if args[0] == "ls-tree":
+                mode_rows.extend(row.split(b"\t", 1)[1] for row in result.stdout.split(b"\0") if row)
+            return result
+
+        with patch.object(check, "_git", capture), patch.dict(os.environ, {"GIT_LITERAL_PATHSPECS": "1"}):
+            result = check._blobs(str(checkout), head, refs)
+        self.assertEqual(result, {
+            "source/evidence[1].txt": (b"literal", ""),
+            "root.txt": (b"root", ""),
+            "link": (None, "not a file at origin"),
+            "missing.txt": (None, "file is absent at origin"),
+            "source": (None, "git cat-file failed"),
+        })
+        self.assertEqual(set(mode_rows), {b"source/evidence[1].txt", b"root.txt", b"link"})
+        # Too many literal paths could exceed Windows' command limit. The old whole
+        # tree fallback must classify the same references, in the same one mode probe.
+        mode_rows.clear()
+        with patch.object(check, "_git", capture), patch.object(check, "_TREE_PATHSPEC_BUDGET", 1):
+            fallback = check._blobs(str(checkout), head, refs)
+        self.assertEqual(fallback, result)
+        self.assertIn(b"source/unrelated.txt", mode_rows)
+
+    def test_a_locale_other_than_utf8_still_tells_a_link_from_a_file(self) -> None:
+        checkout = make_checkout(self.root / "locale-modes", {"root.txt": "root"}, "Owner/alpha")
+        oid = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=checkout,
+                             input=b"root.txt", capture_output=True, check=True).stdout.decode().strip()
+        subprocess.run(["git", "update-index", "--add", "--index-info"], cwd=checkout,
+                       input=f"120000 {oid}\tcaf\u00e9\n".encode("utf-8"), capture_output=True, check=True)
+        git(checkout, "commit", "-q", "-m", "fictional symlink")
+        head = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+        # A child process, because Python fixes how it encodes command lines when it starts.
+        code = ("import sys; from estate_atlas import check; "
+                "print(ascii(check._blobs(sys.argv[1], sys.argv[2], ['root.txt', 'caf\\xe9'])))")
+        done = subprocess.run([sys.executable, "-c", code, str(checkout), head], capture_output=True, text=True,
+                              cwd=Path(__file__).resolve().parents[1],
+                              env={**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"})
+        self.assertEqual(done.stdout.strip(), ascii({"root.txt": (b"root", ""), "caf\xe9": (None, "not a file at origin")}),
+                         done.stderr)
 
     def test_a_symlink_is_not_evidence_for_its_target_text(self) -> None:
         oid = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.extra, input=b"docs/proof-accepted.md",
