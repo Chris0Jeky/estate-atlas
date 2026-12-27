@@ -326,6 +326,12 @@ def parse_atlas(data: Any) -> dict[str, Any]:
     def proof_of(item: dict[str, Any], where: str) -> dict[str, Any]:
         try:
             block = model.proof_block(item["proof"], where + ".proof", set(repos), ladder, allow_url=True)
+            for receipt in block["receipts"]:
+                for ref in receipt.get("refs", []):
+                    expected = model.receipt_ref_url(repos[ref["repo"]]["remote"],
+                                                     model.receipt_ref_commit(receipt, ref), ref["path"])
+                    if "url" in ref and ref["url"] != expected:
+                        raise model.AtlasError(where + ".proof: source ref URL must match its pinned revision")
         except model.AtlasError as exc:
             raise AtlasError(str(exc)) from None
         return json.loads(json.dumps(block))
@@ -580,6 +586,21 @@ def _parse_check_promotable(value: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _parse_receipt_ref_checks(value: Any, where: str) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise AtlasError(where + " must be a list")
+    fields = {"receipt", "repo", "commit", "path", "status", "why"}
+    out = []
+    for ref in value:
+        if (not isinstance(ref, dict) or not fields <= set(ref) <= fields | {"anchor"}
+                or any(not isinstance(v, str) for v in ref.values())
+                or any(not ref[k] for k in fields - {"why"})
+                or ref["status"] not in ("ok", "missing", "unresolved")):
+            raise AtlasError(where + " has an invalid receipt source-ref result")
+        out.append(dict(ref))
+    return out
+
+
 def _parse_check_proof(value: Any) -> list[dict[str, Any]]:
     if value is None:
         return []
@@ -604,6 +625,8 @@ def _parse_check_proof(value: Any) -> list[dict[str, Any]]:
         out.append({"owner": item["owner"], "claimed": item["claimed"], "proven": item.get("proven"),
                     "receipted": item.get("receipted"), "status": item["status"],
                     "levels": list(item.get("levels", [])), "revisions": list(item.get("revisions", []))})
+        if "refs" in item:
+            out[-1]["refs"] = _parse_receipt_ref_checks(item["refs"], where + ".refs")
     return out
 
 
@@ -1186,6 +1209,36 @@ def _commit_link(rev: dict[str, Any], atlas_repos: dict[str, dict[str, Any]]) ->
     return _link(str(href), label) if href else html.escape(label)
 
 
+def _receipt_ref_key(receipt: str, commit: str, ref: dict[str, Any]) -> tuple[str, ...]:
+    return receipt, ref["repo"], commit, ref["path"], ref.get("anchor", "")
+
+
+def _receipt_ref_results(result: dict[str, Any] | None) -> dict[tuple[str, ...], dict[str, Any]]:
+    return {_receipt_ref_key(ref["receipt"], ref["commit"], ref): ref
+            for ref in (result or {}).get("refs", [])}
+
+
+def _unchecked_receipt_refs(block: dict[str, Any],
+                            results: dict[tuple[str, ...], dict[str, Any]]) -> bool:
+    return any(_receipt_ref_key(receipt["id"], model.receipt_ref_commit(receipt, ref), ref)
+               not in results for receipt in block["receipts"] for ref in receipt.get("refs", []))
+
+
+def _receipt_ref_html(receipt: dict[str, Any], repos: dict[str, Any],
+                      results: dict[tuple[str, ...], dict[str, Any]]) -> str:
+    items = []
+    for ref in receipt.get("refs", []):
+        commit = model.receipt_ref_commit(receipt, ref)
+        result = results.get(_receipt_ref_key(receipt["id"], commit, ref))
+        href = model.receipt_ref_url(repos[ref["repo"]]["remote"], commit, ref["path"])
+        status = ("source ref not checked" if result is None else
+                  "source ref resolved at pinned revision" if result["status"] == "ok" else
+                  "source ref " + result["status"] + ": " + result["why"])
+        items.append("<li>%s (%s)</li>" % (
+            _link(href, ref["repo"] + "/" + _ref_label(ref)), html.escape(status)))
+    return "<br>Recorded source references:<ul>" + "".join(items) + "</ul>" if items else ""
+
+
 def _evidence_html(atlas: dict[str, Any], checked: dict[str, dict[str, Any]]) -> str:
     """The Evidence view: each claim, how far its receipts reach, and (with a check) how far they are proven."""
     ladder = model.proof_ladder(atlas)
@@ -1195,7 +1248,10 @@ def _evidence_html(atlas: dict[str, Any], checked: dict[str, dict[str, Any]]) ->
         reached = model.receipted_level(block, ladder)
         receipted = ladder[reached] if reached >= 0 else "no level"
         result = checked.get(owner)
-        if result is not None:
+        ref_results = _receipt_ref_results(result)
+        if result is not None and _unchecked_receipt_refs(block, ref_results):
+            verdict = "source refs not checked"
+        elif result is not None:
             proven = result.get("proven") or "no level"
             status = str(result.get("status"))
             verdict = '%s <span class="pill %s">%s</span>' % (
@@ -1204,23 +1260,28 @@ def _evidence_html(atlas: dict[str, Any], checked: dict[str, dict[str, Any]]) ->
             verdict = "not checked"
         receipts = sorted(block["receipts"], key=lambda r: (position[r["level"]], r["id"]))
         items = "".join(
-            "<li><strong>%s</strong> %s: %s, %s (%s). Unavailable: %s%s</li>"
+            "<li><strong>%s</strong> %s: %s, %s (%s). Unavailable: %s%s%s</li>"
             % (html.escape(r["level"]), html.escape(r["id"]), html.escape(r["outcome"]),
                html.escape(r["check"]), ", ".join(_commit_link(v, atlas["repos"]) for v in r["revisions"]),
-               html.escape(r["unavailable"]), (" (%s)" % (html.escape(r["date"]),)) if "date" in r else "")
+               html.escape(r["unavailable"]), (" (%s)" % (html.escape(r["date"]),)) if "date" in r else "",
+               _receipt_ref_html(r, atlas["repos"], ref_results))
             for r in receipts)
         flag = "" if reached >= position[block["claim"]] else ' <span class="pill absent">claims more than its receipts</span>'
         rows.append(
             "<tr><td>%s</td><td>%s%s</td><td>%s</td><td>%s</td><td><ul>%s</ul></td></tr>"
             % (html.escape(owner), html.escape(block["claim"]), flag, html.escape(receipted), verdict,
                items or "<li>no receipts</li>"))
+    refs_note = ("<p>Receipt source references name files and optional text at a pinned revision. "
+                 "The checker does not execute a receipt's check or establish its outcome independently.</p>"
+                 if any(receipt.get("refs") for _, block in proof_rows(atlas) for receipt in block["receipts"])
+                 else "")
     return (
         "<p>Ladder, lowest first: %s. A level counts only when it and every level below it have a passed receipt; "
-        "a check also resolves every receipt revision in git.</p>"
+        "a check also resolves every receipt revision in git.</p>%s"
         '<div class="table-scroll" tabindex="0" role="region" aria-label="Evidence">'
         "<table><thead><tr><th>Part</th><th>Claimed</th><th>Receipts reach</th><th>Proven (check)</th>"
         "<th>Receipts</th></tr></thead><tbody>%s</tbody></table></div>"
-        % (html.escape(", ".join(ladder)), "".join(rows)))
+        % (html.escape(", ".join(ladder)), refs_note, "".join(rows)))
 
 
 def render_html(atlas: dict[str, Any],
@@ -1265,8 +1326,15 @@ def render_html(atlas: dict[str, Any],
             suffix += ", traffic_overlaps: %d" % (len(effective["traffic"]),)
         proof_results = list(effective.get("proof", []))
         if proof_results:
+            current_blocks = dict(proof_rows(atlas))
+            stale = {item["owner"] for item in proof_results if item["owner"] in current_blocks
+                     and _unchecked_receipt_refs(current_blocks[item["owner"]], _receipt_ref_results(item))}
             suffix += ", evidence levels proven: %d/%d" % (
-                sum(1 for item in proof_results if item.get("status") == "ok"), len(proof_results))
+                sum(1 for item in proof_results if item.get("status") == "ok" and item["owner"] not in stale),
+                len(proof_results))
+            if stale:
+                suffix += ", source refs not checked"
+                cls = "check bad"
         check_html = (
             '<p class="%s">Checked against origin/main on %s: %d/%d references present'
             " (missing: %d, unresolved: %d%s)</p>"

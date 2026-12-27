@@ -15,6 +15,7 @@ import math
 import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
+from urllib.parse import quote
 
 SCHEMA = "estate-atlas@3"
 SCHEMA_VERSIONS = (2, 3)
@@ -38,11 +39,12 @@ DEFAULT_LADDER = ("source", "unit", "integrated", "native", "installed", "device
 MAX_LADDER = 16
 PROOF_KEYS = {"claim", "receipts"}
 RECEIPT_REQUIRED = {"id", "level", "revisions", "check", "outcome", "unavailable"}
-RECEIPT_OPTIONAL = {"date"}
+RECEIPT_OPTIONAL = {"date", "refs"}
 REVISION_KEYS = {"repo", "commit"}
 OUTCOMES = ("passed", "failed", "partial")
 MAX_RECEIPTS = 100
 MAX_REVISIONS = 20
+MAX_RECEIPT_REFS = 16
 RECEIPT_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@#-]{0,119}")
 COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 TRAFFIC_SOURCES = {"journal", "links", "events"}
@@ -369,9 +371,19 @@ def proof_ladder(doc: dict[str, Any]) -> tuple[str, ...]:
     return DEFAULT_LADDER
 
 
+def receipt_ref_commit(receipt: dict[str, Any], ref: dict[str, Any]) -> str:
+    """The single revision pinned by a validated receipt for its reference."""
+    return next(r["commit"] for r in receipt["revisions"] if r["repo"] == ref["repo"])
+
+
+def receipt_ref_url(remote: str, commit: str, path: str) -> str:
+    """A pinned file link; an anchor is exact text, not necessarily a browser fragment."""
+    return f"https://github.com/{remote}/blob/{commit}/{quote(path, safe='/')}"
+
+
 def proof_block(block: Any, where: str, repo_ids: set[str], ladder: tuple[str, ...],
                 allow_url: bool = False) -> dict[str, Any]:
-    """Check one proof block: a claimed level and its receipts. `allow_url` accepts exported revisions."""
+    """Check one proof block: a claimed level and its receipts. `allow_url` accepts exported revision and file links."""
     _keys(block, where, PROOF_KEYS)
     if not _is(block["claim"], ladder):
         raise AtlasError(f"{where}.claim: must be a level of the ladder {list(ladder)}")
@@ -406,6 +418,23 @@ def proof_block(block: Any, where: str, repo_ids: set[str], ladder: tuple[str, .
             if "url" in revision and (not isinstance(revision["url"], str)
                                       or not revision["url"].startswith("https://github.com/")):
                 raise AtlasError(f"{vw}.url: must be a github link")
+        if "refs" in receipt:
+            refs = _list(receipt["refs"], f"{rw}.refs")
+            if not 1 <= len(refs) <= MAX_RECEIPT_REFS:
+                raise AtlasError(f"{rw}.refs: must list 1-{MAX_RECEIPT_REFS} references")
+            for j, ref in enumerate(refs):
+                fw = f"{rw}.refs[{j}]"
+                _keys(ref, fw, REF_REQUIRED, REF_OPTIONAL | ({"url"} if allow_url else set()))
+                _ref({k: v for k, v in ref.items() if k != "url"}, fw, repo_ids)
+                # The new fields must survive display as well as Git/URL encoding.
+                for field in ("path", "anchor", "note"):
+                    if field in ref and any(0xd800 <= ord(c) <= 0xdfff for c in ref[field]):
+                        raise AtlasError(f"{fw}.{field}: must be valid UTF-8")
+                if sum(repo == ref["repo"] for repo, _ in pinned) != 1:
+                    raise AtlasError(f"{fw}.repo: must have exactly one pinned revision in this receipt")
+                if "url" in ref and (not isinstance(ref["url"], str)
+                                     or not ref["url"].startswith("https://github.com/")):
+                    raise AtlasError(f"{fw}.url: must be a github link")
         _text(receipt["check"], f"{rw}.check")
         if not _is(receipt["outcome"], OUTCOMES):
             raise AtlasError(f"{rw}.outcome: must be one of {list(OUTCOMES)}")
