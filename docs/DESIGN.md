@@ -283,7 +283,8 @@ python -m estate_atlas route atlas.json --journal F.jsonl [--events F.jsonl] [--
 ```
 
 `route` takes JSONL record files, prints `estate-atlas-traffic@1`, and exists so anyone can try routing without a
-running service.
+running service. File-backed paging seeks past the requested ID in the sorted records, then scans
+only until one page of eligible timestamps is found (or the file ends). It does not copy the remaining suffix.
 
 Explicit integer IDs in journal and event files must be positive and unique. Zero or negative IDs
 are invalid input (CLI exit 2), because readers begin after cursor zero. Missing or non-integer IDs

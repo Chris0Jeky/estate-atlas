@@ -5,6 +5,7 @@ the `route` verb uses. The output document is `estate-atlas-traffic@1`.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 import copy
 import datetime
 import hashlib
@@ -12,6 +13,7 @@ import json
 import math
 import threading
 import time
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 
@@ -1018,9 +1020,20 @@ def _with_ids(rows: list[dict[str, Any]], where: Any) -> list[dict[str, Any]]:
 
 
 def _reader(rows: list[dict[str, Any]]) -> Any:
+    """Page rows sorted by unique integer id without copying or scanning the remaining suffix."""
+    key = itemgetter("id")
+
     def read(after_id: int, since: float) -> list[dict[str, Any]]:
-        return [r for r in rows if r["id"] > after_id
-                and isinstance(r["at"], float) and r["at"] >= since][:PAGE]
+        page = []
+        for i in range(bisect_right(rows, after_id, key=key), len(rows)):
+            row = rows[i]
+            at = row["at"]
+            if isinstance(at, float) and at >= since:
+                page.append(row)
+                if len(page) == PAGE:
+                    break
+        return page
+
     return read
 
 
