@@ -108,8 +108,9 @@ writing receipts.
   - `unverified`: a receipt revision, at any level, names a commit that the available checkout does not have,
     or (in the default mode) one that is not on its default branch, or a supplied source reference
     cannot resolve to a readable file with its anchor at that revision (drift, exit 1);
-  - `unresolved`: the claim is receipted, but a needed repository has no usable checkout here, so nothing could be
-    resolved (partial, exit 0, like unresolved evidence).
+  - `unresolved`: the claim is receipted, but a needed repository has no usable checkout here (for source references,
+    also a `--worktree` checkout of only part of a repository), so nothing could be resolved (partial, exit 0, like
+    unresolved evidence).
 - **Resolving a revision** is read-only, like every other read: `git rev-parse --verify <commit>^{commit}` must
   return exactly the receipt's id (Git would otherwise accept a SHA-1 id padded to 64 digits, or a ref named like
   an id), and in the default mode `git merge-base --is-ancestor <commit> origin/<default_branch>` must hold, so a
@@ -118,7 +119,7 @@ writing receipts.
   Receipt file references are checked only after the corresponding revision resolves. The same regular-file
   and evidence size rules apply, including in worktree mode, where these artifacts still come from the commit,
   never the mutable working file. The existing read-only Git policy applies; neither hosted links nor receipt
-  commands are fetched/executed. All the paths pinned to one commit are read together, once per check.
+  commands are fetched/executed. Paths pinned to one commit are read once per check, 16 at a time.
   Paths are counted from the top of the Git repository. With `--worktree`, a checkout that is only a subdirectory
   of its repository therefore leaves its source references unresolved, with that reason.
   The proof report adds a `refs` list only when source references were supplied; each entry identifies receipt,

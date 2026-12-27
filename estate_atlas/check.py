@@ -508,34 +508,45 @@ def _commit_state(repo: dict[str, Any], head: str, commit: str) -> tuple[str, st
     return "missing", "git merge-base failed"
 
 
+# Files pinned to one commit are read this many at a time, which bounds the bodies held in memory.
+_PINNED_BATCH = 16
+
+
 def _pinned_sources(repo: dict[str, Any], commit: str,
                     paths: dict[str, set[str]]) -> dict[tuple[str, str | None], tuple[str, str]]:
     """(path, anchor or None) -> ("ok" | "missing" | "unresolved", why) for files pinned at an existing `commit`."""
     path = repo["path"]
-    why = ""
+    state = why = ""
     if repo.get("mode") == "worktree":
         # Working files are named from the checkout, committed ones from the top of its repository. Where those
         # differ, the same path would name another file.
         try:
             prefix = _git(path, "rev-parse", "--show-prefix")
             if prefix.returncode != 0:
-                why = "git rev-parse failed"
+                state, why = "missing", "git rev-parse failed"
             elif prefix.stdout.strip():
+                state = "unresolved"
                 why = "checkout is a subdirectory of its git repository, so a pinned path would name another file"
         except (OSError, subprocess.TimeoutExpired) as exc:
-            why = f"git failed: {type(exc).__name__}"
+            state, why = "missing", f"git failed: {type(exc).__name__}"
     if why:
-        return {(rel, anchor): ("unresolved", why) for rel, anchors in paths.items() for anchor in (None, *anchors)}
+        return {(rel, anchor): (state, why) for rel, anchors in paths.items() for anchor in (None, *anchors)}
     out: dict[tuple[str, str | None], tuple[str, str]] = {}
-    for rel, (body, problem) in _blobs(path, commit, list(paths)).items():
-        text = body.decode("utf-8", "replace") if body is not None and paths[rel] else ""
-        for anchor in (None, *paths[rel]):
-            if body is None:
-                out[(rel, anchor)] = ("missing", problem.replace("at origin", "at pinned revision"))
-            elif anchor is not None and anchor not in text:
-                out[(rel, anchor)] = ("missing", "anchor text not found at pinned revision")
-            else:
-                out[(rel, anchor)] = ("ok", "")
+    named = list(paths)
+    for start in range(0, len(named), _PINNED_BATCH):
+        batch = named[start:start + _PINNED_BATCH]
+        for rel, (body, problem) in _blobs(path, commit, batch).items():
+            if body is None and problem.startswith("git ") and len(batch) > 1:
+                # One unreadable object fails its whole batch; ask for this path alone.
+                body, problem = _blobs(path, commit, [rel])[rel]
+            text = body.decode("utf-8", "replace") if body is not None and paths[rel] else ""
+            for anchor in (None, *paths[rel]):
+                if body is None:
+                    out[(rel, anchor)] = ("missing", problem.replace("at origin", "at pinned revision"))
+                elif anchor is not None and anchor not in text:
+                    out[(rel, anchor)] = ("missing", "anchor text not found at pinned revision")
+                else:
+                    out[(rel, anchor)] = ("ok", "")
     return out
 
 

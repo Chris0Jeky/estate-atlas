@@ -225,6 +225,14 @@ class ReceiptRefCheckTests(CheckFixture):
             result = self.report(doc)["proof"][0]
         self.assertEqual((result["status"], len(result["refs"])), ("ok", 60))
         self.assertEqual(sum(1 for call in blobs.call_args_list if names[0] in call.args[2]), 1)
+        # An unreadable object fails its batch, and must not take the readable files with it.
+        real = check._blobs
+        def one_corrupt(path, commit, rels):
+            return {rel: (None, "git cat-file failed") for rel in rels} if names[3] in rels else real(path, commit, rels)
+        with patch.object(check, "_blobs", side_effect=one_corrupt):
+            result = self.report(doc)["proof"][0]
+        self.assertEqual({r["path"] for r in result["refs"] if r["status"] != "ok"}, {names[3]})
+        self.assertEqual(result["status"], "unverified")
 
     def test_a_worktree_inside_a_larger_repository_leaves_refs_unresolved(self):
         inner = self.alpha / "inner"
