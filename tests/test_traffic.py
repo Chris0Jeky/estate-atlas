@@ -551,7 +551,7 @@ class RouteFilesTests(unittest.TestCase):
         path = self.write("journal.jsonl", [json.dumps({"id": i, "at": T0})
                                             for i in (1, 2, 2, 3)])
         with patch.object(T, "PAGE", 2):
-            with self.assertRaisesRegex(ValueError, r"^journal\.jsonl: duplicate explicit id 2$"):
+            with self.assertRaisesRegex(ValueError, r"^journal\.jsonl:3: duplicate explicit id 2 \(first seen at line 2\)$"):
                 T.route_files(SHOP_ATLAS, journal=path)
 
     def test_jsonl_is_streamed_without_read_text(self):
@@ -669,7 +669,7 @@ class RouteFilesTests(unittest.TestCase):
                         path = self.write(source + ".jsonl", [json.dumps(row) for row in
                             [*prefix, {"id": rid, "at": T0}]])
                         with self.assertRaisesRegex(ValueError,
-                                rf"{source}\.jsonl: explicit id must be positive \({rid}\)"):
+                                rf"^{source}\.jsonl:{len(prefix)+1}: explicit id must be positive \({rid}\)$"):
                             T.route_files(SHOP_ATLAS, **{source: path})
 
     def test_positive_and_assigned_file_ids_keep_all_records(self):
