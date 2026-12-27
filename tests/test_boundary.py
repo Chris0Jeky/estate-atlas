@@ -144,7 +144,29 @@ class BoundaryTests(unittest.TestCase):
                         self.assertEqual(result.stdout, b"")
                         self.assertEqual(output.read_bytes(), b"existing valid artifact\n")
                         self.assertEqual(result.stderr.splitlines(),
-                            [f"estate-atlas: {source}.jsonl: explicit id must be positive ({rid})".encode()])
+                            [f"estate-atlas: {source}.jsonl:2: explicit id must be positive ({rid})".encode()])
+
+    def test_duplicate_ids_name_both_physical_lines_without_replacing_output(self):
+        with tempfile.TemporaryDirectory(prefix="atlas record ids ") as temp:
+            root = Path(temp)
+            output = root / "traffic.json"
+            for source in ("journal", "events"):
+                with self.subTest(source=source):
+                    path = root / (source + ".jsonl")
+                    path.write_bytes(b'\xef\xbb\xbf\r\n{"id":11,"at":10}\r\n  \n{"at":10}\r\n'
+                                     b'{"id":2,"at":10}\r\n{"id":11,"at":10}')
+                    output.write_bytes(b"existing result")
+                    result = subprocess.run(
+                        [sys.executable, "-m", "estate_atlas", "route", str(SHOP),
+                         "--" + source, str(path), "--out", str(output)],
+                        cwd=ROOT, capture_output=True)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertEqual(output.read_bytes(), b"existing result")
+                    self.assertEqual(result.stderr.splitlines(), [
+                        f"estate-atlas: {source}.jsonl:6: duplicate explicit id 11 "
+                        "(first seen at line 2)".encode()
+                    ])
 
 
 if __name__ == '__main__':
