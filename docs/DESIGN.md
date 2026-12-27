@@ -287,7 +287,9 @@ running service.
 
 Explicit integer IDs in journal and event files must be positive and unique. Zero or negative IDs
 are invalid input (CLI exit 2), because readers begin after cursor zero. Missing or non-integer IDs
-are assigned consecutive positive IDs after the largest explicit ID in the file, in file order.
+are assigned consecutive positive IDs after the largest explicit ID in the file, in file order. An invalid
+explicit ID names its physical JSONL line; for a duplicate, the message also identifies its first occurrence.
+The line numbers include any blank lines.
 
 File-backed JSON and JSONL use strict UTF-8 (with an optional leading BOM): duplicate keys and non-finite numbers,
 including exponents that overflow a finite float, are invalid. Valid JSON records with unusable timestamps and
