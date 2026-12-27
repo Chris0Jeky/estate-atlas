@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 import re
 import sys
@@ -22,7 +23,7 @@ from urllib.parse import urlsplit
 from typing import Any
 
 from .model import (AtlasError, REMOTE_PATTERN, instance_index, match_instance, proof_entries, proof_ladder,
-                    receipted_level)
+                    receipted_level, receipt_ref_commit, receipt_ref_url)
 
 CHECK_SCHEMA = "estate-atlas-check@3"
 EXPORT_SCHEMA = "estate-atlas-export@3"
@@ -508,16 +509,20 @@ def _commit_state(repo: dict[str, Any], head: str, commit: str) -> tuple[str, st
     return "missing", "git merge-base failed"
 
 
-def _proof(owner: str, block: dict[str, Any], ladder: tuple[str, ...], revision: Any) -> dict[str, Any]:
+def _proof(owner: str, block: dict[str, Any], ladder: tuple[str, ...], revision: Any,
+           read_ref: Any = None) -> dict[str, Any]:
     """One proof result. `revision(repo, commit)` returns ("ok" | "unresolved" | "missing", why)."""
     receipts = list(block["receipts"])
     states: dict[str, str] = {}
     problems: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
+    source_refs: list[dict[str, Any]] = []
     for receipt in receipts:
         worst = "ok"
+        pin_states: dict[tuple[str, str], tuple[str, str]] = {}
         for rev in receipt["revisions"]:
             state, why = revision(rev["repo"], rev["commit"])
+            pin_states[(rev["repo"], rev["commit"])] = (state, why)
             if state == "missing":
                 worst = "missing"
                 problems.append({"receipt": receipt["id"], "repo": rev["repo"], "commit": rev["commit"], "why": why})
@@ -526,6 +531,20 @@ def _proof(owner: str, block: dict[str, Any], ladder: tuple[str, ...], revision:
                                     "commit": rev["commit"], "why": why})
                 if worst == "ok":
                     worst = "unresolved"
+        for ref in receipt.get("refs", []):
+            repo_id = ref["repo"]
+            commit = receipt_ref_commit(receipt, ref)
+            state, why = pin_states[(repo_id, commit)]
+            if state == "ok":
+                state, why = (read_ref(repo_id, commit, ref) if read_ref is not None
+                              else ("missing", "source ref not checked"))
+            entry = {"receipt": receipt["id"], "repo": repo_id, "commit": commit,
+                     "path": ref["path"], "status": state, "why": why}
+            if "anchor" in ref:
+                entry["anchor"] = ref["anchor"]
+            source_refs.append(entry)
+            if state == "missing" or (state == "unresolved" and worst == "ok"):
+                worst = state
         states[receipt["id"]] = worst
     position = {level: index for index, level in enumerate(ladder)}
     claimed = position[block["claim"]]
@@ -551,7 +570,7 @@ def _proof(owner: str, block: dict[str, Any], ladder: tuple[str, ...], revision:
             break
         proven += 1
     receipted = receipted_level(block, ladder)
-    if problems:
+    if problems or any(ref["status"] == "missing" for ref in source_refs):
         status = "unverified"
     elif receipted < claimed:
         status = "over-claim"
@@ -561,10 +580,14 @@ def _proof(owner: str, block: dict[str, Any], ladder: tuple[str, ...], revision:
         status = "ok"
     problems.sort(key=lambda item: (item["receipt"], item["repo"], item["commit"]))
     unavailable.sort(key=lambda item: (item["receipt"], item["repo"], item["commit"]))
-    return {"owner": owner, "claimed": block["claim"],
+    result = {"owner": owner, "claimed": block["claim"],
             "receipted": ladder[receipted] if receipted >= 0 else None,
             "proven": ladder[proven] if proven >= 0 else None,
             "status": status, "levels": levels, "revisions": problems, "unresolved": unavailable}
+    if source_refs:
+        result["refs"] = sorted(source_refs, key=lambda r: (
+            r["receipt"], r["repo"], r["commit"], r["path"], r.get("anchor", "")))
+    return result
 
 
 def check(doc: dict[str, Any], repos: dict[str, dict[str, Any]], host: str) -> dict[str, Any]:
@@ -667,7 +690,22 @@ def check(doc: dict[str, Any], repos: dict[str, dict[str, Any]], host: str) -> d
             commits[(repo_id, commit)] = _commit_state(repos[repo_id], heads[repo_id], commit)
         return commits[(repo_id, commit)]
 
-    proof = [_proof(owner, block, proof_ladder(doc), revision) for owner, block in proof_entries(doc)]
+    # Pinned receipt artifacts are never read from mutable working files or the moving origin head.
+    # Keep at most four previously read file bodies; the usual per-file size limit still applies.
+    @lru_cache(maxsize=4)
+    def receipt_blob(repo_id: str, commit: str, relative: str) -> tuple[bytes | None, str]:
+        return _blobs(repos[repo_id]["path"], commit, [relative])[relative]
+
+    def receipt_source(repo_id: str, commit: str, ref: dict[str, Any]) -> tuple[str, str]:
+        body, why = receipt_blob(repo_id, commit, ref["path"])
+        if body is None:
+            return "missing", why.replace("at origin", "at pinned revision")
+        if "anchor" in ref and ref["anchor"] not in body.decode("utf-8", "replace"):
+            return "missing", "anchor text not found at pinned revision"
+        return "ok", ""
+
+    proof = [_proof(owner, block, proof_ladder(doc), revision, receipt_source)
+             for owner, block in proof_entries(doc)]
 
     indexed: list[tuple[str, list[dict[str, Any]]]] = []
     for flow in doc.get("flows", []) or []:
@@ -754,6 +792,9 @@ def export(doc: dict[str, Any], repos: dict[str, dict[str, Any]],
         for receipt in block["receipts"]:
             for rev in receipt["revisions"]:
                 rev["url"] = f"https://github.com/{repos[rev['repo']]['remote']}/commit/{rev['commit']}"
+            for ref in receipt.get("refs", []):
+                ref["url"] = receipt_ref_url(repos[ref["repo"]]["remote"],
+                                             receipt_ref_commit(receipt, ref), ref["path"])
     if check_report is not None:
         out["check"] = check_report
     return out
@@ -786,7 +827,9 @@ def _summary(report: dict[str, Any]) -> str:
         held = sum(1 for item in proof if item["status"] == "ok")
         lines.append(f"Evidence levels: {held}/{len(proof)} claims proven.")
     for item in proof:
-        if item["status"] == "ok" and item["proven"] == item["claimed"] and not item.get("unresolved"):
+        source_issues = [ref for ref in item.get("refs", []) if ref["status"] != "ok"]
+        if (item["status"] == "ok" and item["proven"] == item["claimed"]
+                and not item.get("unresolved") and not source_issues):
             continue
         label = ("under-claim" if item["status"] == "ok" and item["proven"] != item["claimed"]
                  else item["status"])
@@ -797,4 +840,8 @@ def _summary(report: dict[str, Any]) -> str:
         for problem in item["revisions"] + item.get("unresolved", []):
             lines.append(f"  - receipt {problem['receipt']}: {problem['repo']}@{problem['commit'][:12]}: "
                          f"{problem['why']}")
+        for ref in source_issues:
+            anchor = f" [{ref['anchor']}]" if "anchor" in ref else ""
+            lines.append(f"  - receipt {ref['receipt']}: {ref['repo']}@{ref['commit'][:12]}/{ref['path']}"
+                         f"{anchor}: {ref['status']}: {ref['why']}")
     return "\n".join(lines) + "\n"

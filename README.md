@@ -80,11 +80,13 @@ flowchart TB
   drift (exit 1). Unavailable repositories are reported as unresolved; absent other drift, the report is `partial`
   (exit 0). Consumers must inspect the report: exit 0 alone does not establish complete source coverage.
   `export` writes the same atlas as `estate-atlas-export@3`, with a GitHub URL on every evidence, expect, vocabulary
-  and receipt revision.
+  and receipt revision or optional receipt source reference.
 - **Evidence levels.** A part can claim how far it has been proven on an ordered ladder, from `source` up to
   `accepted`. The claim has to be backed by passed receipts that pin commits on the default branch. `check` reports
   over-claims (exit 1) and under-claims. With `--worktree`, pinned commits need only exist in the repository.
-  estate-atlas records receipts. It never runs the checks they describe.
+  Receipts may optionally name source references at their exact pinned revisions. Resolving those files and text
+  does not establish the recorded outcomes independently. See [schema compatibility](docs/DESIGN.md)
+  before adding the optional fields to documents used by older readers. Estate-atlas never runs the checks they describe.
 - **Traffic routing.** `route` takes JSONL journal and event files, plus an optional links file, and puts each record
   on a flow. Declared rules win. Otherwise the record's endpoints are mapped to components, and a record that joins
   exactly one flow is inferred onto it. Events need exactly two distinct mapped components for inference. The rest
