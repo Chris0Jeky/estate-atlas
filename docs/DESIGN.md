@@ -92,22 +92,40 @@ writing receipts.
   (the command or check name that was run), `outcome` (`passed`, `failed` or `partial`), `unavailable` (a free-text
   caveat: what that run could not cover, or `nothing`) and an optional `date`. Only `outcome: passed` holds a level;
   `unavailable` is for readers and never changes the result.
+- **Recorded source references (optional receipt `refs`).** A receipt may point to 1-16 files, using the ordinary
+  evidence grammar: `{"repo": "shop", "path": "tests/receipt.txt", "anchor": "check completed", "note": "run log"}`.
+  Only `repo` and the repository-relative `path` are required. Each referenced repo must have exactly one
+  revision in that receipt; multiple revisions of one repo are still allowed for receipts which do not reference
+  that repo. No hosted or arbitrary URLs are accepted in canonical input. A reference records context for the
+  owner-authored receipt, not independent validation of the recorded outcome.
 - **The rule.** A part may claim a level only when that level and every level below it has a passed receipt, and
-  every receipt's revisions resolve. Levels count from the bottom up: a level whose lower neighbour has no passed
+  every receipt's revisions and any supplied source references resolve. Levels count from the bottom up: a level whose lower neighbour has no passed
   receipt is not reached, whatever its own receipts say. `check` reports, per block, the `claimed` level, the
   highest level reached by passed receipts (`receipted`, read from the block alone) and the highest level reached
-  by passed receipts whose revisions all resolve in git (`proven`), with a `status`:
+  by passed receipts whose revisions and supplied source references all resolve in git (`proven`), with a `status`:
   - `ok`: proven at least as high as claimed (a higher `proven` is an under-claim, printed but not drift);
   - `over-claim`: some level up to the claim has no passed receipt (drift, even when no checkout is available);
   - `unverified`: a receipt revision, at any level, names a commit that the available checkout does not have,
-    or (in the default mode) one that is not on its default branch (drift, exit 1);
-  - `unresolved`: the claim is receipted, but a needed repository has no usable checkout here, so nothing could be
-    resolved (partial, exit 0, like unresolved evidence).
+    or (in the default mode) one that is not on its default branch, or a supplied source reference
+    cannot resolve to a readable file with its anchor at that revision (drift, exit 1);
+  - `unresolved`: the claim is receipted, but a needed repository has no usable checkout here (for source references,
+    also a `--worktree` checkout of only part of a repository), so nothing could be resolved (partial, exit 0, like
+    unresolved evidence).
 - **Resolving a revision** is read-only, like every other read: `git rev-parse --verify <commit>^{commit}` must
   return exactly the receipt's id (Git would otherwise accept a SHA-1 id padded to 64 digits, or a ref named like
   an id), and in the default mode `git merge-base --is-ancestor <commit> origin/<default_branch>` must hold, so a
   receipt pins a commit that reached the default branch. `--worktree` only requires the commit to exist in the
   checkout's repository. A checkout that is not a git repository leaves a revision unresolved.
+  Receipt file references are checked only after the corresponding revision resolves. The same regular-file
+  and evidence size rules apply, including in worktree mode, where these artifacts still come from the commit,
+  never the mutable working file. The existing read-only Git policy applies; neither hosted links nor receipt
+  commands are fetched/executed. Paths pinned to one commit are read once per check, 16 at a time.
+  Paths are counted from the top of the Git repository. With `--worktree`, a checkout that is only a subdirectory
+  of its repository therefore leaves its source references unresolved, with that reason.
+  The proof report adds a `refs` list only when source references were supplied; each entry identifies receipt,
+  repo, full commit, path, optional anchor and `status` (`ok`, `missing`, or `unresolved`) plus the reason.
+  Revision diagnostics and ordinary evidence counts keep their existing form. A resolved source reference
+  does not change the receipt's recorded `outcome`.
 - **Rendering.** `check` text adds an `Evidence levels: N/M claims proven.` line and one line per claim whose
   proven level differs from the claim. `explain` and the tour add one "Evidence:" sentence per component that
   carries a block, comparing the claim with how far its passed receipts reach (no git is read there). The HTML page
@@ -115,12 +133,23 @@ writing receipts.
   commit links); an atlas without `proof` blocks renders as before. `export` adds a commit `url` to every receipt
   revision. Ordering is fixed: blocks in document order in reports, by kind and id in the HTML, receipts by
   ladder position then id.
+  Source references in the HTML show an exact-commit file link with any authored anchor/note as literal text
+  (the text anchor need not be a valid GitHub fragment), plus per-reference check status if provided. The export
+  adds that same percent-encoded file URL. For the embedding API, an export can follow the existing
+  `render.parse_atlas(dict(exported, schema=model.SCHEMA))` path to a checked `render_html` page. Canonical
+  CLI `render html` remains an unchecked view and labels source refs accordingly. An older check report without
+  matching source-reference results cannot make the current referenced claim appear checked. Public overlays
+  remove the whole proof and its source labels/references, as before.
 - **Migration.** atlas@2 documents stay valid unchanged; to use evidence levels, change `schema` to
   `estate-atlas@3` (or `<namespace>/atlas@3`). A @2 document that carries `proof` or `proof_ladder` is invalid.
   The check report is now `estate-atlas-check@3` and the export `estate-atlas-export@3`, for every atlas: they add
   a `proof` list and the summary counts `proof_claims`, `proof_over_claims`, `proof_unverified` and
   `proof_unresolved`; nothing else in them changed. A consumer that pinned `@2` should accept `@3`;
   `render.parse_check` accepts both. `unresolved[].refs` still counts evidence references only.
+  Optional receipt source references are an additive, validated @3 extension. Documents and exports without
+  them retain the old shape; older strict @3 input readers will reject the new key. Upgrade those readers before
+  adding references, and keep the feature absent in documents needing legacy-reader compatibility. Do not strip
+  supplied references silently or treat old proof reports as confirming them.
 
 ## 3. Repos and hosts
 
