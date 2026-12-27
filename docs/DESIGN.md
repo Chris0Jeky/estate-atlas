@@ -118,7 +118,9 @@ writing receipts.
   Receipt file references are checked only after the corresponding revision resolves. The same regular-file
   and evidence size rules apply, including in worktree mode, where these artifacts still come from the commit,
   never the mutable working file. The existing read-only Git policy applies; neither hosted links nor receipt
-  commands are fetched/executed. A per-check, four-file cache is keyed by repo, commit and path.
+  commands are fetched/executed. All the paths pinned to one commit are read together, once per check.
+  Paths are counted from the top of the Git repository. With `--worktree`, a checkout that is only a subdirectory
+  of its repository therefore leaves its source references unresolved, with that reason.
   The proof report adds a `refs` list only when source references were supplied; each entry identifies receipt,
   repo, full commit, path, optional anchor and `status` (`ok`, `missing`, or `unresolved`) plus the reason.
   Revision diagnostics and ordinary evidence counts keep their existing form. A resolved source reference

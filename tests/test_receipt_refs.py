@@ -195,6 +195,66 @@ class ReceiptRefCheckTests(CheckFixture):
         self.assertEqual(r["status"], "unverified")
         self.assertIn("git cat-file failed", r["refs"][0]["why"])
 
+    def test_one_unresolved_ref_holds_back_its_receipt_and_the_levels_above(self):
+        # The bad reference comes first, so a later good one must not repair the receipt.
+        first = dict(self.entry("source", self.first), refs=[source("absent.txt"), source(self.path.name)])
+        result = self.report(self.proof_doc([first, self.entry("unit", self.second, "second check")]))["proof"][0]
+        self.assertEqual((result["status"], result["proven"]), ("unverified", None))
+        self.assertEqual([level["state"] for level in result["levels"]], ["unverified", "proven"])
+        self.assertEqual([(r["path"], r["status"]) for r in result["refs"]],
+                         [("absent.txt", "missing"), (self.path.name, "ok"), (self.path.name, "ok")])
+
+    def test_refs_are_reported_in_a_fixed_order(self):
+        refs = [source(self.path.name, anchor="first"), source("tool.py"), source(self.path.name)]
+        reports = [self.report(self.proof_doc([dict(self.entry("source", self.first), refs=order)], claim="source"))
+                   for order in (refs, refs[::-1])]
+        self.assertEqual(reports[0]["proof"], reports[1]["proof"])
+
+    def test_paths_pinned_to_one_commit_are_read_in_one_batch(self):
+        names = [f"log-{i}.txt" for i in range(12)]
+        for name in names:
+            (self.alpha / name).write_text("run " + name, encoding="utf-8")
+        git(self.alpha, "add", "--", *names)
+        git(self.alpha, "commit", "-qm", "logs")
+        git(self.alpha, "update-ref", "refs/remotes/origin/main", "HEAD")
+        sha = head(self.alpha)
+        entries = [dict(receipt("source", sha), id=f"run-{i}",
+                        refs=[source(name, anchor="run " + name) for name in names]) for i in range(5)]
+        doc = self.proof_doc(entries, claim="source")
+        with patch.object(check, "_blobs", side_effect=check._blobs) as blobs:
+            result = self.report(doc)["proof"][0]
+        self.assertEqual((result["status"], len(result["refs"])), ("ok", 60))
+        self.assertEqual(sum(1 for call in blobs.call_args_list if names[0] in call.args[2]), 1)
+
+    def test_a_worktree_inside_a_larger_repository_leaves_refs_unresolved(self):
+        inner = self.alpha / "inner"
+        inner.mkdir()
+        (inner / "tool.py").write_text("def run(): pass\n", encoding="utf-8")
+        git(self.alpha, "add", "--", "inner")
+        git(self.alpha, "commit", "-qm", "inner project")
+        # tool.py at the top of the repository is another file with the same name; it must not stand in.
+        doc = self.proof_doc([dict(receipt("source", head(self.alpha)), refs=[source()])], claim="source")
+        model.validate(doc)
+        repos = check.repositories(doc, {"alpha": str(inner)}, HOST, worktree=True)
+        report = check.check(doc, repos, HOST)
+        self.assertEqual((report["proof"][0]["status"], report["proof"][0]["proven"]), ("unresolved", None))
+        self.assertEqual(report["proof"][0]["refs"][0]["status"], "unresolved")
+        self.assertIn("subdirectory", report["proof"][0]["refs"][0]["why"])
+
+    def test_an_old_report_keeps_the_failure_it_found_and_hostile_reasons_are_text(self):
+        doc = self.proof_doc([self.entry("source", self.first, "absent anchor")], claim="source")
+        report = self.report(doc)
+        report["proof"][0]["refs"][0]["why"] = "<img src=x>"
+        page = render.render_html(render.parse_atlas(doc), render.parse_check(report))
+        self.assertIn("&lt;img src=x&gt;", page)
+        self.assertNotIn("<img src=x>", page)
+        del report["proof"][0]["refs"]
+        page = render.render_html(render.parse_atlas(doc), render.parse_check(report))
+        self.assertIn("unverified</span> (source refs not checked)", page)
+        report["proof"][0]["refs"] = [{"status": "ok"}]
+        with self.assertRaises(render.AtlasError):
+            render.parse_check(report)
+
     def test_actual_cli_validation_export_and_html_keep_historical_links(self):
         doc = self.proof_doc([self.entry("source", self.first, "first check", note="<fictional & review>")],
                              claim="source")

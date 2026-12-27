@@ -1249,13 +1249,16 @@ def _evidence_html(atlas: dict[str, Any], checked: dict[str, dict[str, Any]]) ->
         receipted = ladder[reached] if reached >= 0 else "no level"
         result = checked.get(owner)
         ref_results = _receipt_ref_results(result)
-        if result is not None and _unchecked_receipt_refs(block, ref_results):
+        unchecked = result is not None and _unchecked_receipt_refs(block, ref_results)
+        if unchecked and result.get("status") == "ok":
             verdict = "source refs not checked"
         elif result is not None:
             proven = result.get("proven") or "no level"
             status = str(result.get("status"))
             verdict = '%s <span class="pill %s">%s</span>' % (
                 html.escape(proven), PROOF_PILL.get(status, "planned"), html.escape(status))
+            if unchecked:
+                verdict += " (source refs not checked)"
         else:
             verdict = "not checked"
         receipts = sorted(block["receipts"], key=lambda r: (position[r["level"]], r["id"]))

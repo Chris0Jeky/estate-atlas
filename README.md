@@ -319,7 +319,6 @@ before adopting it. The open work and limits below describe `main`.
 
 Open work, from the issue tracker:
 
-- [#43](https://github.com/Chris0Jeky/estate-atlas/issues/43): optional per-receipt source references for evidence levels.
 - [#72](https://github.com/Chris0Jeky/estate-atlas/issues/72): `check` starts three git processes per evidence file,
   which is slow on Windows. A draft PR, [#83](https://github.com/Chris0Jeky/estate-atlas/pull/83), adds an evidence
   batching helper that is not wired into the checker yet.

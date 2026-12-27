@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from functools import lru_cache
 from pathlib import Path
 import re
 import sys
@@ -509,6 +508,37 @@ def _commit_state(repo: dict[str, Any], head: str, commit: str) -> tuple[str, st
     return "missing", "git merge-base failed"
 
 
+def _pinned_sources(repo: dict[str, Any], commit: str,
+                    paths: dict[str, set[str]]) -> dict[tuple[str, str | None], tuple[str, str]]:
+    """(path, anchor or None) -> ("ok" | "missing" | "unresolved", why) for files pinned at an existing `commit`."""
+    path = repo["path"]
+    why = ""
+    if repo.get("mode") == "worktree":
+        # Working files are named from the checkout, committed ones from the top of its repository. Where those
+        # differ, the same path would name another file.
+        try:
+            prefix = _git(path, "rev-parse", "--show-prefix")
+            if prefix.returncode != 0:
+                why = "git rev-parse failed"
+            elif prefix.stdout.strip():
+                why = "checkout is a subdirectory of its git repository, so a pinned path would name another file"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            why = f"git failed: {type(exc).__name__}"
+    if why:
+        return {(rel, anchor): ("unresolved", why) for rel, anchors in paths.items() for anchor in (None, *anchors)}
+    out: dict[tuple[str, str | None], tuple[str, str]] = {}
+    for rel, (body, problem) in _blobs(path, commit, list(paths)).items():
+        text = body.decode("utf-8", "replace") if body is not None and paths[rel] else ""
+        for anchor in (None, *paths[rel]):
+            if body is None:
+                out[(rel, anchor)] = ("missing", problem.replace("at origin", "at pinned revision"))
+            elif anchor is not None and anchor not in text:
+                out[(rel, anchor)] = ("missing", "anchor text not found at pinned revision")
+            else:
+                out[(rel, anchor)] = ("ok", "")
+    return out
+
+
 def _proof(owner: str, block: dict[str, Any], ladder: tuple[str, ...], revision: Any,
            read_ref: Any = None) -> dict[str, Any]:
     """One proof result. `revision(repo, commit)` returns ("ok" | "unresolved" | "missing", why)."""
@@ -690,19 +720,21 @@ def check(doc: dict[str, Any], repos: dict[str, dict[str, Any]], host: str) -> d
             commits[(repo_id, commit)] = _commit_state(repos[repo_id], heads[repo_id], commit)
         return commits[(repo_id, commit)]
 
-    # Pinned receipt artifacts are never read from mutable working files or the moving origin head.
-    # Keep at most four previously read file bodies; the usual per-file size limit still applies.
-    @lru_cache(maxsize=4)
-    def receipt_blob(repo_id: str, commit: str, relative: str) -> tuple[bytes | None, str]:
-        return _blobs(repos[repo_id]["path"], commit, [relative])[relative]
+    # Pinned receipt files are never read from mutable working files or the moving origin head. All the paths pinned
+    # to one commit are read together, once; only each path's answers are kept, not its body.
+    pinned: dict[tuple[str, str], dict[str, set[str]]] = {}
+    for _, block in proof_entries(doc):
+        for receipt in block["receipts"]:
+            for ref in receipt.get("refs", []):
+                anchors = pinned.setdefault((ref["repo"], receipt_ref_commit(receipt, ref)), {})
+                anchors.setdefault(ref["path"], set()).update([ref["anchor"]] if "anchor" in ref else [])
+    sources: dict[tuple[str, str], dict[tuple[str, str | None], tuple[str, str]]] = {}
 
     def receipt_source(repo_id: str, commit: str, ref: dict[str, Any]) -> tuple[str, str]:
-        body, why = receipt_blob(repo_id, commit, ref["path"])
-        if body is None:
-            return "missing", why.replace("at origin", "at pinned revision")
-        if "anchor" in ref and ref["anchor"] not in body.decode("utf-8", "replace"):
-            return "missing", "anchor text not found at pinned revision"
-        return "ok", ""
+        key = (repo_id, commit)
+        if key not in sources:
+            sources[key] = _pinned_sources(repos[repo_id], commit, pinned[key])
+        return sources[key][(ref["path"], ref.get("anchor"))]
 
     proof = [_proof(owner, block, proof_ladder(doc), revision, receipt_source)
              for owner, block in proof_entries(doc)]
