@@ -194,6 +194,16 @@ class TrafficBlockTests(unittest.TestCase):
         self.assertNotIn("| f-15 |", block)
         self.assertNotIn("| quiet |", block)
 
+    def test_top_rows_preserve_pulse_and_id_ties_at_cutoff(self) -> None:
+        flows = {f"flow-{i:02d}": dict(flow_traffic(1), pulse_d7=i % 2)
+                 for i in reversed(range(28))}
+        flows["pulse-only"] = dict(flow_traffic(0), pulse_d7=999)
+        block = docs.traffic_block(parsed(), traffic_doc(flows=flows))
+        ids = [line.split("|")[1].strip() for line in block.splitlines()
+               if line.startswith("| flow-")]
+        self.assertEqual(ids, [f"flow-{i:02d}" for i in range(1, 28, 2)] + ["flow-00"])
+        self.assertNotIn("| pulse-only |", block)
+
     def test_pulse_in_the_as_of_line_only_when_positive(self) -> None:
         doc = traffic_doc()
         self.assertNotIn("pulse", docs.traffic_block(parsed(), doc).splitlines()[2])
