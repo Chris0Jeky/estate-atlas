@@ -683,20 +683,15 @@ def ref_href(ref: dict[str, Any],
 def order_cards(atlas: dict[str, Any]) -> dict[str, list[str]]:
     """Barycentre order per layer: two passes, ties by id."""
     by_layer: dict[str, list[str]] = {layer["id"]: [] for layer in atlas["layers"]}
+    # Appending in atlas order is already the seed order within each layer.
+    neighbours: dict[str, set[str]] = {}
     for comp in atlas["components"]:
-        by_layer[comp["layer"]].append(comp["id"])
-    for lid in by_layer:
-        by_layer[lid] = sorted(by_layer[lid])
-        seed = [c["id"] for c in atlas["components"] if c["layer"] == lid]
-        if seed:
-            pos = {cid: i for i, cid in enumerate(seed)}
-            by_layer[lid] = sorted(by_layer[lid], key=lambda c: (pos.get(c, 0), c))
-    neighbours: dict[str, set[str]] = {c["id"]: set() for c in atlas["components"]}
+        cid = comp["id"]
+        by_layer[comp["layer"]].append(cid)
+        neighbours[cid] = set()
     for flow in atlas["flows"]:
         neighbours[flow["from"]].add(flow["to"])
         neighbours[flow["to"]].add(flow["from"])
-    layer_index = {layer["id"]: i for i, layer in enumerate(atlas["layers"])}
-    comp_layer = {c["id"]: c["layer"] for c in atlas["components"]}
     order = len(atlas["layers"])
     for _pass in range(2):
         seq = range(order) if _pass == 0 else range(order - 1, -1, -1)
@@ -710,13 +705,11 @@ def order_cards(atlas: dict[str, Any]) -> dict[str, list[str]]:
             adj_pos = {cid: i for i, cid in enumerate(by_layer[adj])}
             current = {cid: i for i, cid in enumerate(by_layer[lid])}
             def key(cid: str) -> tuple[float, str]:
-                vals = sorted(adj_pos[n] for n in neighbours[cid]
-                              if comp_layer.get(n) == adj and n in adj_pos)
+                vals = [adj_pos[n] for n in neighbours[cid] if n in adj_pos]
                 if not vals:
                     return (float(current[cid]), cid)
                 return (sum(vals) / len(vals), cid)
             by_layer[lid] = sorted(by_layer[lid], key=key)
-    _ = layer_index
     return by_layer
 
 
