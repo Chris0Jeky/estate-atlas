@@ -115,6 +115,30 @@ def json_block(page: str) -> str:
 
 
 class AtlasRenderTests(unittest.TestCase):
+
+    def test_card_order_keeps_seed_and_counts_component_scans(self) -> None:
+        class Components(list):
+            scans = 0
+
+            def __iter__(self):
+                self.scans += 1
+                return super().__iter__()
+
+        # Nonalphabetic seed, an empty band, disconnected cards and a tied
+        # barycentre: the expected order is not a global sort by component ID.
+        parts = Components(
+            {"id": cid, "layer": layer} for cid, layer in
+            (("z", "first"), ("c", "middle"), ("a", "first"),
+             ("d", "middle"), ("b", "middle"), ("y", "last"), ("x", "last")))
+        graph = {"layers": [{"id": name} for name in ("first", "middle", "empty", "last")],
+                 "components": parts,
+                 "flows": [{"from": source, "to": dest} for source, dest in
+                           (("z", "b"), ("a", "d"), ("z", "c"), ("a", "c"),
+                            ("z", "b"), ("x", "x"), ("a", "x"))]}
+        self.assertEqual(render.order_cards(graph),
+                         {"first": ["z", "a"], "middle": ["b", "c", "d"],
+                          "empty": [], "last": ["y", "x"]})
+        self.assertLessEqual(parts.scans, 2)
     def parsed(self, atlas=None):
         return render.parse_atlas(copy.deepcopy(atlas or fixture_atlas()))
 
