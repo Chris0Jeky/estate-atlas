@@ -10,6 +10,7 @@ traffic block's own "as of" date, which comes from its input file.
 from __future__ import annotations
 
 
+import heapq
 import html
 import re
 from dataclasses import dataclass
@@ -206,22 +207,25 @@ def traffic_block(atlas: dict[str, Any], traffic_doc: dict[str, Any] | None,
              "| Flow | From → To | This week | Last 24 h | Declared / inferred | Pulse |",
              "|---|---|---|---|---|---|"]
     flows = traffic_doc.get("flows") if isinstance(traffic_doc.get("flows"), dict) else {}
-    rows = []
-    for fid, entry in flows.items():
-        if not isinstance(fid, str) or not isinstance(entry, dict):
-            continue
-        d7 = _count(entry.get("d7"))
-        pulse_d7 = _count(entry.get("pulse_d7"))
-        if d7 == 0 and pulse_d7 == 0:
-            continue
-        basis = entry.get("by_basis") if isinstance(entry.get("by_basis"), dict) else {}
-        rows.append((d7 == 0, -d7, -pulse_d7, fid, _count(entry.get("d24")),
-                     _count(basis.get("declared")), _count(basis.get("inferred")), pulse_d7))
-    for _pulse_only, neg_d7, _neg_pulse, fid, d24, declared, inferred, pulse_d7 in sorted(rows)[:15]:
+    def ranked_rows():
+        for fid, entry in flows.items():
+            if not isinstance(fid, str) or not isinstance(entry, dict):
+                continue
+            d7 = _count(entry.get("d7"))
+            pulse = _count(entry.get("pulse_d7"))
+            if d7 == 0 and pulse == 0:
+                continue
+            basis = entry.get("by_basis") if isinstance(entry.get("by_basis"), dict) else {}
+            # A lexical flow ID breaks ties before any display-only columns.
+            yield (d7 == 0, -d7, -pulse, fid, _count(entry.get("d24")),
+                   _count(basis.get("declared")), _count(basis.get("inferred")))
+
+    rows = heapq.nsmallest(15, ranked_rows())
+    for _pulse_only, neg_d7, neg_pulse, fid, d24, declared, inferred in rows:
         frm, to = ends.get(fid, ("?", "?"))
         lines.append("| %s | %s → %s | %d | %d | %d / %d | %d |" % (
             esc_cell(fid), esc_cell(titles.get(frm, frm)), esc_cell(titles.get(to, to)), -neg_d7, d24,
-            declared, inferred, pulse_d7))
+            declared, inferred, -neg_pulse))
     if not rows:
         lines.append("| (no flow carried a record) | | 0 | 0 | 0 / 0 | 0 |")
     cross = traffic_doc.get("crosschecks") if isinstance(traffic_doc.get("crosschecks"), dict) else {}
