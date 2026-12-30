@@ -194,13 +194,12 @@ def explain(atlas: dict[str, Any], component_id: str,
     if evidence:
         lines.append({"kind": "evidence", "text": evidence, "refs": []})
 
+    touching = _touching(atlas, component_id)
     in_flows = sorted(
-        (f for f in atlas.get("flows", [])
-         if isinstance(f, dict) and f.get("to") == component_id),
+        (f for f in touching if f.get("to") == component_id),
         key=lambda f: _flow_key(traffic, f))
     out_flows = sorted(
-        (f for f in atlas.get("flows", [])
-         if isinstance(f, dict) and f.get("from") == component_id),
+        (f for f in touching if f.get("from") == component_id),
         key=lambda f: _flow_key(traffic, f))
 
     def flow_sentences(flows: list[dict[str, Any]], verb: str,
@@ -269,7 +268,6 @@ def explain(atlas: dict[str, Any], component_id: str,
         lines.append({"kind": "running", "text": running, "refs": []})
 
     if traffic is not None:
-        touching = _touching(atlas, component_id)
         total_d7 = total_d24 = total_pulse = 0
         for flow in touching:
             d7, d24, pulse, _declared = _flow_volume(traffic, str(flow.get("id", "")))
@@ -298,7 +296,7 @@ def explain(atlas: dict[str, Any], component_id: str,
         lines.append({"kind": "this_week", "text": week, "refs": refs})
 
     gaps = sorted(
-        (f for f in _touching(atlas, component_id)
+        (f for f in touching
          if f.get("status") in GAP_STATUSES),
         key=lambda f: str(f.get("id", "")))
     if gaps:
@@ -328,12 +326,16 @@ def explain(atlas: dict[str, Any], component_id: str,
 # ---------------------------------------------------------------- tour
 
 
-def _busy(traffic: dict[str, Any], atlas: dict[str, Any], cid: str) -> int:
-    total = 0
-    for flow in _touching(atlas, cid):
-        d7, _d24, _pulse, _declared = _flow_volume(traffic, str(flow.get("id", "")))
-        total += d7
-    return total
+def _crossings_by_component(traffic: dict[str, Any], atlas: dict[str, Any]) -> dict[str, int]:
+    """Count a flow's crossings for each distinct endpoint, including self-flows once."""
+    counts: dict[str, int] = {}
+    for flow in atlas.get("flows", []):
+        source, target = flow["from"], flow["to"]
+        d7 = _flow_volume(traffic, str(flow.get("id", "")))[0]
+        counts[source] = counts.get(source, 0) + d7
+        if source != target:
+            counts[target] = counts.get(target, 0) + d7
+    return counts
 
 
 def tour(atlas: dict[str, Any],
@@ -343,6 +345,7 @@ def tour(atlas: dict[str, Any],
              if isinstance(c, dict) and isinstance(c.get("id"), str)]
     comp_by_id = {c["id"]: c for c in comps}
     ordered = order_cards(atlas)
+    crossings = _crossings_by_component(traffic, atlas) if traffic is not None else None
     steps: list[dict[str, Any]] = []
     for layer in atlas.get("layers", []):
         if not isinstance(layer, dict):
@@ -351,12 +354,11 @@ def tour(atlas: dict[str, Any],
         steps.append({"kind": "layer", "id": lid,
                       "title": str(layer.get("title", lid)),
                       "text": str(layer.get("summary", ""))})
-        members = [c["id"] for c in comps if c.get("layer") == lid]
-        if traffic is not None:
-            picked = sorted(members,
-                            key=lambda cid: (-_busy(traffic, atlas, cid), cid))[:3]
+        members = ordered[lid]
+        if crossings is not None:
+            picked = sorted(members, key=lambda cid: (-crossings.get(cid, 0), cid))[:3]
         else:
-            picked = list(ordered.get(lid, members))[:3]
+            picked = members[:3]
         for cid in picked:
             part = explain(atlas, cid, traffic=traffic)
             texts = {line["kind"]: line["text"] for line in part["lines"]}

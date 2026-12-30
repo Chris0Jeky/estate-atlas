@@ -261,6 +261,32 @@ class ExplainTests(unittest.TestCase):
 
 
 class TourTests(unittest.TestCase):
+
+    def test_busy_ranking_counts_self_flow_once_without_rescanning_for_each_part(self) -> None:
+        class Flows(list):
+            scans = 0
+
+            def __iter__(self):
+                self.scans += 1
+                return super().__iter__()
+
+        # The self flow carries fewer records than the two distinct connections.
+        # Double counting it would put Z first instead of last among these three.
+        flows = Flows([{"id": "loop", "from": "z", "to": "z"},
+                       {"id": "one", "from": "a", "to": "b"},
+                       {"id": "two", "from": "b", "to": "a"}])
+        atlas = {"layers": [{"id": "floor"}],
+                 "components": [{"id": cid, "layer": "floor"}
+                                for cid in ["z", "b", "a"] + [f"rest{i}" for i in range(50)]],
+                 "flows": flows}
+        traffic = {"flows": {"loop": {"d7": 7}, "one": {"d7": 5}, "two": {"d7": 5}}}
+        doc = explain_mod.tour(atlas, traffic)
+        parts = [step for step in doc["steps"] if step["kind"] == "part"]
+        self.assertEqual([part["id"] for part in parts], ["a", "b", "z"])
+        self.assertIn("7 records", parts[-1]["text"])
+        # Number of full passes is bounded by the 3 displayed parts, not 53 candidates.
+        self.assertLess(flows.scans, 20)
+
     def test_layer_order_and_first_three_without_traffic(self) -> None:
         atlas = fixture_atlas()
         doc = explain_mod.tour(atlas)
